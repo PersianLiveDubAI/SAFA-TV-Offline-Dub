@@ -40,19 +40,21 @@ import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 
-private val Background = Color(0xFF100D12)
-private val SurfaceGlass = Color(0xCC281D25)
-private val Orange = Color(0xFFFF8A24)
-private val Gold = Color(0xFFFFBC70)
-private val Muted = Color(0xFFBDAEA7)
+private val Background = Color(0xFF07182D)
+private val SurfaceGlass = Color(0xB8224263)
+private val Orange = Color(0xFFD5A84C)
+private val Gold = Color(0xFFFFD978)
+private val Muted = Color(0xFFB7C9DA)
+private val CrystalBlue = Color(0xFF163B5D)
 
 data class TvChannel(val name: String, val streamUrl: String, val logoUrl: String? = null)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = android.graphics.Color.rgb(16, 13, 18)
-        window.navigationBarColor = android.graphics.Color.rgb(16, 13, 18)
+        window.statusBarColor = android.graphics.Color.rgb(7, 24, 45)
+        window.navigationBarColor = android.graphics.Color.rgb(7, 24, 45)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         setContent {
             SafaTheme {
                 SafaTvApp(
@@ -87,6 +89,7 @@ private fun SafaTvApp(setLandscape: (Boolean) -> Unit) {
     var activeTab by remember { mutableStateOf("tv") }
     var playlistUrl by remember { mutableStateOf("") }
     var channels by remember { mutableStateOf(emptyList<TvChannel>()) }
+    var channelSearch by remember { mutableStateOf("") }
     var selectedIndex by remember { mutableIntStateOf(-1) }
     var status by remember { mutableStateOf("برای شروع، نشانی فهرست M3U را وارد کنید.") }
     var loading by remember { mutableStateOf(false) }
@@ -98,7 +101,7 @@ private fun SafaTvApp(setLandscape: (Boolean) -> Unit) {
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
     Box(
         Modifier.fillMaxSize().background(
-            Brush.verticalGradient(listOf(Color(0xFF30202A), Background, Color(0xFF171119)))
+            Brush.linearGradient(listOf(Color(0xFF0A2948), Color(0xFF102F50), Color(0xFF07182D), Color(0xFF25496A)))
         )
     ) {
         Column(Modifier.fillMaxSize().padding(12.dp)) {
@@ -112,7 +115,7 @@ private fun SafaTvApp(setLandscape: (Boolean) -> Unit) {
                         Row(Modifier.align(Alignment.TopStart).padding(12.dp)) {
                             GlassButton("بازگشت", Icons.Default.Close) {
                                 fullScreen = false
-                                setLandscape(false)
+                                setLandscape(true)
                             }
                         }
                         Text(
@@ -122,16 +125,26 @@ private fun SafaTvApp(setLandscape: (Boolean) -> Unit) {
                         )
                     }
                 } else {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         ChannelList(
                             channels = channels,
                             selectedIndex = selectedIndex,
+                            search = channelSearch,
+                            onSearch = { channelSearch = it },
                             modifier = Modifier.weight(0.30f),
                             onSelect = { index ->
+                                val channel = channels.getOrNull(index) ?: return@ChannelList
                                 selectedIndex = index
-                                player.setMediaItem(MediaItem.fromUri(channels[index].streamUrl))
-                                player.prepare()
-                                player.playWhenReady = true
+                                runCatching {
+                                    player.stop()
+                                    player.clearMediaItems()
+                                    player.setMediaItem(MediaItem.fromUri(channel.streamUrl))
+                                    player.prepare()
+                                    player.playWhenReady = true
+                                }.onFailure { error ->
+                                    status = "پخش این شبکه ممکن نشد: ${error.message ?: "نشانی یا قالب پخش نامعتبر است"}"
+                                }
                             }
                         )
                         Column(Modifier.weight(0.70f)) {
@@ -153,6 +166,7 @@ private fun SafaTvApp(setLandscape: (Boolean) -> Unit) {
                                 }
                             }
                         }
+                    }
                     }
                     Spacer(Modifier.height(10.dp))
                     PlaylistBox(
@@ -199,8 +213,8 @@ private fun SafaTvApp(setLandscape: (Boolean) -> Unit) {
 private fun TopBar(tab: String, onTv: () -> Unit, onTools: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
-            .background(Brush.horizontalGradient(listOf(Color(0xDD6C3B24), Color(0xAA30212A))))
-            .border(1.dp, Color(0x77FFB36B), RoundedCornerShape(22.dp))
+            .background(Brush.horizontalGradient(listOf(Color(0xDD17466D), Color(0xAA0B2744), Color(0xCC315879))))
+            .border(1.dp, Color(0x99E8C56C), RoundedCornerShape(22.dp))
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -221,6 +235,8 @@ private fun TopBar(tab: String, onTv: () -> Unit, onTools: () -> Unit) {
 private fun ChannelList(
     channels: List<TvChannel>,
     selectedIndex: Int,
+    search: String,
+    onSearch: (String) -> Unit,
     modifier: Modifier,
     onSelect: (Int) -> Unit
 ) {
@@ -232,22 +248,39 @@ private fun ChannelList(
     ) {
         Text("فهرست شبکه‌ها", color = Gold, fontWeight = FontWeight.Bold)
         Text("${channels.size} شبکه", color = Muted, fontSize = 11.sp)
+        Spacer(Modifier.height(5.dp))
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            OutlinedTextField(
+                value = search, onValueChange = onSearch,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                placeholder = { Text("جستجوی شبکه", fontSize = 11.sp) },
+                leadingIcon = { Icon(Icons.Default.Search, null, tint = Gold) },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Gold, unfocusedBorderColor = Color(0x667EA6C8),
+                    focusedTextColor = Color.White, unfocusedTextColor = Color.White
+                )
+            )
+        }
         Spacer(Modifier.height(8.dp))
+        val visibleChannels = channels.withIndex().filter { it.value.name.contains(search, ignoreCase = true) }
         if (channels.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("پس از افزودن فهرست M3U، شبکه‌ها اینجا نمایش داده می‌شوند.", color = Muted, fontSize = 11.sp)
             }
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                itemsIndexed(channels) { index, channel ->
+                itemsIndexed(visibleChannels) { _, indexed ->
+                    val index = indexed.index
+                    val channel = indexed.value
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                            .background(if (index == selectedIndex) Color(0x66FF8A24) else Color(0x553B2B34))
+                            .background(if (index == selectedIndex) Color(0x66FF8A24) else Color(0x66365A78))
                             .clickable { onSelect(index) }.padding(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(Modifier.size(30.dp).clip(CircleShape).background(Color(0xFF54331F)), Alignment.Center) {
-                            Icon(Icons.Default.Tv, null, tint = Gold, modifier = Modifier.size(17.dp))
+                        Box(Modifier.size(42.dp).clip(CircleShape).background(Color(0xFF54331F)), Alignment.Center) {
+                            Icon(Icons.Default.Tv, null, tint = Gold, modifier = Modifier.size(25.dp))
                         }
                         Spacer(Modifier.width(7.dp))
                         Text(channel.name, color = Color.White, fontSize = 11.sp, maxLines = 2)
@@ -367,7 +400,7 @@ private fun ToolsPage(
 @Composable
 private fun ToolCard(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, onClick: () -> Unit) {
     Column(
-        modifier.clip(RoundedCornerShape(15.dp)).background(Color(0x663B2B34))
+        modifier.clip(RoundedCornerShape(15.dp)).background(Color(0x88365A78))
             .border(1.dp, Color(0x66FF9A43), RoundedCornerShape(15.dp))
             .clickable { onClick() }.padding(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -442,11 +475,11 @@ private fun ModelDownloads(title: String, subtitle: String) {
                 Icon(Icons.Default.CloudDownload, null, tint = Gold, modifier = Modifier.size(19.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(item, Modifier.weight(1f), color = Color.White, fontSize = 11.sp)
-                Text("نیازمند نشانی مدل", color = Muted, fontSize = 9.sp)
+                Text("مدل هنوز متصل نیست", color = Muted, fontSize = 9.sp)
             }
         }
         Text(
-            "توجه: فهرست زبان‌ها آماده است؛ برای فعال شدن دانلود واقعی باید نشانی معتبر و مجوز استفاده از فایل هر مدل به کاتالوگ برنامه افزوده شود.",
+            "دانلود واقعی و دوبله خودکار تا اتصال مدل‌های معتبر گفتار، ترجمه و صدای فارسی فعال نمی‌شود. این نسخه عمداً دانلود ساختگی نمایش نمی‌دهد.",
             color = Gold, fontSize = 10.sp
         )
     }
@@ -462,7 +495,9 @@ private object M3uParser {
         connection.readTimeout = 20000
         connection.setRequestProperty("User-Agent", "SAFA-TV/0.1")
         return try {
-            val lines = connection.inputStream.bufferedReader().readLines()
+            connection.connect()
+            require(connection.responseCode in 200..299) { "سرور پاسخ ${connection.responseCode} داد." }
+            val lines = connection.inputStream.bufferedReader(Charsets.UTF_8).readLines()
             val result = mutableListOf<TvChannel>()
             var name = "شبکه"
             var logo: String? = null
