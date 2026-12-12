@@ -1,24 +1,32 @@
-# SAFA TV Offline Dub
+# صفا تی‌وی — دوبله هوشمند فارسی
 
-Android IPTV starter for **downloadable offline Persian dubbing** with optional online translation and speech services.
+پروژه آغازین اندروید برای پخش فهرست‌های IPTV و توسعه موتور دوبله زنده فارسی.
 
-## Current scaffold
-- Kotlin + Jetpack Compose
-- Android Media3 dependencies
-- Initial IPTV playlist entry UI
-- Android phone/TV-compatible manifest baseline
+## امکانات موجود در این نسخه
+- رابط فارسی و راست‌چین
+- تم تیره با پنل‌های شیشه‌ای و تأکید نارنجی
+- پخش‌کننده مبتنی بر Android Media3 / ExoPlayer
+- دریافت و تجزیه فهرست‌های M3U و M3U8 از نشانی اینترنتی
+- فهرست شبکه‌ها در ستون کناری
+- حالت تمام‌صفحه و درخواست چرخش افقی
+- صفحه ابزارها با انتخاب زبان مبدأ
+- فهرست زبان‌ها شامل انگلیسی، عربی، ترکی، فرانسوی، آلمانی، اسپانیایی، روسی، ایتالیایی، چینی، ژاپنی و عبری
 
-## Planned pipeline
-1. Media3 playback and M3U/M3U8 parsing
-2. Audio extraction / buffering and voice activity detection
-3. Offline ASR model manager
-4. Local translation to Persian
-5. Persian offline TTS
-6. Optional online translation/TTS fallback (user opt-in)
-7. Audio/video synchronization, latency controls and benchmarking
+## وضعیت مهم موتور دوبله
+این نسخه هنوز موتور تشخیص گفتار، ترجمه ماشینی یا تولید صدای فارسی را اجرا نمی‌کند. کلیدهای دوبله فعلاً فقط وضعیت رابط کاربری را تغییر می‌دهند. در بخش مدل‌ها نیز کاتالوگ انتخاب زبان نمایش داده می‌شود، اما دانلود واقعی تا زمان تعیین نشانی معتبر مدل‌ها و پیاده‌سازی/اتصال موتورهای سازگار فعال نیست.
 
-## Important
-This is an initial scaffold, **not a functioning dubbing engine yet**. Real-time fully offline dubbing requires device-specific benchmarking of model memory, compute, latency, and Persian voice quality. Do not embed API keys in the APK or repository.
+برای تکمیل دوبله باید:
+1. موتور ASR آفلاین و مدل‌های زبان مبدأ انتخاب و به برنامه متصل شوند.
+2. موتور ترجمه آفلاین با پشتیبانی زبان‌های انتخابی به فارسی اضافه شود.
+3. موتور TTS فارسی با صدای مردانه و زنانه اضافه شود.
+4. فایل‌های مدل با مجوز مناسب، اندازه، هش و نشانی دانلود معتبر در کاتالوگ تعریف شوند.
+5. زنجیره دریافت صدای پخش، تشخیص، ترجمه، تولید گفتار و همگام‌سازی با تصویر پیاده‌سازی و روی دستگاه‌های واقعی سنجیده شود.
 
-## Build
-Open this folder in Android Studio (JDK 17 recommended), sync Gradle, then run the `app` configuration.
+## ساخت
+- Android Studio
+- JDK 17
+- Android SDK 35
+- Gradle sync و سپس اجرای پیکربندی `app`
+
+## نکته
+از قرار دادن کلیدهای API در کد یا فایل APK خودداری کنید. سرویس آنلاین باید از طریق پیکربندی امن و با رضایت کاربر فعال شود.
