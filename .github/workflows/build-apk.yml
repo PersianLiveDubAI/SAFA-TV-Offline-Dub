@@ -24,14 +24,18 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Check Manifest XML
-        run: python3 -c "import xml.etree.ElementTree as ET; ET.parse('SAFA-TV-Offline-Dub/app/src/main/AndroidManifest.xml'); print('XML OK')"
+      - name: Extract Android Project
+        run: |
+          unzip -o SAFA-TV-Offline-Dub-starter-fa.zip -d .
+
+      - name: Check MainActivity
+        run: |
+          test -f SAFA-TV-Offline-Dub/app/src/main/java/com/safatv/offlinedub/MainActivity.kt
 
       - name: Build APK
-        run: gradle assembleDebug --stacktrace
+        run: gradle -p SAFA-TV-Offline-Dub assembleDebug --stacktrace
 
       - name: Upload APK
-        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: SAFA-TV-APK
