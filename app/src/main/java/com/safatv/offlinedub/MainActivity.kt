@@ -23,8 +23,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -46,12 +49,12 @@ import java.net.URL
 
 private val Navy = Color(0xFF071A35)
 private val Blue = Color(0xFF123D70)
-private val Glass = Color(0xB91C4770)
+private val Glass = Color(0xB94C9FD0)
 private val Gold = Color(0xFFFFD477)
 private val Pale = Color(0xFFEAF4FF)
 private val Muted = Color(0xFFB8CBE0)
 
-data class TvChannel(val name: String, val streamUrl: String, val logoUrl: String? = null, val source: String = "")
+data class TvChannel(val name: String, val streamUrl: String, val logoUrl: String? = null, val source: String = "", val category: String = "همه")
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,11 +93,13 @@ private fun SafaTvApp() {
     var tab by remember { mutableStateOf(false) }
     var full by remember { mutableStateOf(false) }
     var offlineDub by remember { mutableStateOf(false) }
-    var onlineDub by remember { mutableStateOf(false) }
     var volume by remember { mutableFloatStateOf(1f) }
+    var dubVolume by remember { mutableFloatStateOf(1f) }
+    var categories by remember { mutableStateOf(listOf("ایران", "اروپا", "ترکیه")) }
+    var selectedCategory by remember { mutableStateOf("همه") }
 
     fun addChannels(items: List<TvChannel>, source: String) {
-        channels = channels + items.map { it.copy(source = source) }
+        channels = channels + items.map { it.copy(source = source, category = selectedCategory) }
         if (source !in sources) sources = sources + source
         status = "${items.size} شبکه اضافه شد."
     }
@@ -154,21 +159,17 @@ private fun SafaTvApp() {
     }
 
     CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl) {
-        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF06152B), Color(0xFF164B7D), Color(0xFF071A35)))).padding(10.dp)) {
-            Column(Modifier.fillMaxSize()) {
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Glass)
-                    .border(1.dp, Gold.copy(alpha=.45f), RoundedCornerShape(18.dp)).padding(horizontal=14.dp, vertical=8.dp),
-                    verticalAlignment=Alignment.CenterVertically) {
-                    Icon(Icons.Default.LiveTv, null, tint=Gold, modifier=Modifier.size(30.dp))
-                    Spacer(Modifier.width(9.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("صفا تی‌وی", color=Pale, fontWeight=FontWeight.Black, fontSize=19.sp)
-                        Text("پخش زنده • رابط آبی طلایی کریستالی", color=Gold, fontSize=10.sp)
-                    }
-                    TextButton(onClick={tab=false}) { Text("شبکه‌ها", color=if(!tab) Gold else Pale) }
-                    TextButton(onClick={tab=true}) { Text("ابزارها", color=if(tab) Gold else Pale) }
+        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF8DDBFF), Color(0xFF43A9E0), Color(0xFFC5F0FF))))
+            .drawBehind {
+                val goldPath = Path().apply {
+                    moveTo(size.width * .04f, size.height * .18f)
+                    cubicTo(size.width * .25f, size.height * .02f, size.width * .36f, size.height * .34f, size.width * .55f, size.height * .16f)
+                    moveTo(size.width * .42f, size.height * .98f)
+                    cubicTo(size.width * .58f, size.height * .76f, size.width * .76f, size.height * 1.08f, size.width * .96f, size.height * .82f)
                 }
-                Spacer(Modifier.height(8.dp))
+                drawPath(goldPath, Gold.copy(alpha=.55f), style=Stroke(width=2.dp.toPx()))
+            }.padding(8.dp)) {
+            Column(Modifier.fillMaxSize()) {
                 if (!tab) {
                     if (full) {
                         Box(Modifier.fillMaxSize().clip(RoundedCornerShape(18.dp)).background(Color.Black)) {
@@ -178,9 +179,18 @@ private fun SafaTvApp() {
                             }
                         }
                     } else {
+                        CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
                         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(9.dp)) {
                             Column(Modifier.weight(0.38f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
                                 .background(Glass).border(1.dp, Gold.copy(alpha=.4f), RoundedCornerShape(18.dp)).padding(9.dp)) {
+                                Column(Modifier.fillMaxWidth(), horizontalAlignment=Alignment.CenterHorizontally) {
+                                    Text("SAFA", color=Color.White, fontSize=19.sp, fontWeight=FontWeight.ExtraBold, letterSpacing=3.sp)
+                                    Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+                                        Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFFF6B6B)))
+                                        Text("اتصال دوبله آفلاین: قطع", color=Color.White, fontSize=10.sp)
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
                                 OutlinedTextField(value=search, onValueChange={search=it}, modifier=Modifier.fillMaxWidth(),
                                     placeholder={Text("جستجوی شبکه", fontSize=11.sp)}, leadingIcon={Icon(Icons.Default.Search,null)},
                                     singleLine=true, colors=fieldColors())
@@ -194,7 +204,7 @@ private fun SafaTvApp() {
                                     } else status="فهرستی برای حذف وجود ندارد." }) { Icon(Icons.Default.Delete, "حذف آخرین فهرست", tint=Gold) }
                                 }
                                 LazyColumn(Modifier.weight(1f), verticalArrangement=Arrangement.spacedBy(5.dp)) {
-                                    val filtered=channels.withIndex().filter { it.value.name.contains(search, true) }
+                                    val filtered=channels.withIndex().filter { it.value.name.contains(search, true) && (selectedCategory == "همه" || it.value.category == selectedCategory) }
                                     itemsIndexed(filtered) { _, entry ->
                                         val i=entry.index; val c=entry.value
                                         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
@@ -203,26 +213,16 @@ private fun SafaTvApp() {
                                                 selected=i
                                                 try { player.setMediaItem(MediaItem.fromUri(c.streamUrl)); player.prepare(); player.playWhenReady=true }
                                                 catch (_: Exception) { status="نشانی این شبکه معتبر نیست." }
-                                            }.padding(7.dp), verticalAlignment=Alignment.CenterVertically) {
-                                            Box(Modifier.size(38.dp).clip(CircleShape).background(Color(0xFF0A2B50)), contentAlignment=Alignment.Center) {
+                                            }.padding(horizontal=6.dp, vertical=3.dp), verticalAlignment=Alignment.CenterVertically) {
+                                            Box(Modifier.size(34.dp).clip(CircleShape).background(Color(0xFF0A2B50)), contentAlignment=Alignment.Center) {
                                                 Icon(Icons.Default.Tv, null, tint=Gold, modifier=Modifier.size(25.dp))
                                             }
                                             Spacer(Modifier.width(8.dp))
-                                            Text(c.name, color=Pale, fontSize=12.sp, maxLines=2)
+                                            Text(c.name, color=Pale, fontSize=11.sp, maxLines=1)
                                         }
                                     }
                                 }
                                 Text(status, color=Muted, fontSize=9.sp, maxLines=2)
-                                Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                                    OutlinedButton(onClick={filePicker.launch(arrayOf("*/*"))}, modifier=Modifier.weight(1f), contentPadding=PaddingValues(3.dp)) { Text("افزودن فایل", fontSize=10.sp) }
-                                    OutlinedButton(onClick={folderPicker.launch(null)}, modifier=Modifier.weight(1f), contentPadding=PaddingValues(3.dp)) { Text("افزودن پوشه", fontSize=10.sp) }
-                                }
-                                OutlinedTextField(value=url, onValueChange={url=it}, modifier=Modifier.fillMaxWidth(),
-                                    placeholder={Text("آدرس M3U / M3U8", fontSize=10.sp)}, singleLine=true,
-                                    keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri), colors=fieldColors())
-                                Button(onClick={importM3uFromUrl()}, enabled=!loading, modifier=Modifier.fillMaxWidth()) {
-                                    Text(if(loading) "در حال دریافت…" else "افزودن از اینترنت")
-                                }
                             }
                             Column(Modifier.weight(0.62f).fillMaxHeight(), verticalArrangement=Arrangement.spacedBy(7.dp)) {
                                 Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(18.dp))
@@ -242,9 +242,19 @@ private fun SafaTvApp() {
                                 }
                             }
                         }
+                        }
                     }
                 } else {
-                    ToolsPanel(onlineDub, offlineDub, {onlineDub=it}, {offlineDub=it})
+                    ToolsPanel(offlineDub, {offlineDub=it},
+                        onBack={tab=false}, onPickFile={filePicker.launch(arrayOf("*/*"))},
+                        onPickFolder={folderPicker.launch(null)}, url=url, onUrlChange={url=it},
+                        onImportUrl={importM3uFromUrl()}, loading=loading,
+                        categories=categories, selectedCategory=selectedCategory,
+                        onSelectCategory={selectedCategory=it},
+                        onAddCategory={name -> if(name.isNotBlank() && name !in categories) categories=categories+name.trim()},
+                        onDeleteCategory={name -> if(name !in listOf("ایران","اروپا","ترکیه")) { categories=categories-name; channels=channels.map { if(it.category==name) it.copy(category="همه") else it } } },
+                        volume=volume, onVolumeChange={volume=it; player.volume=it},
+                        dubVolume=dubVolume, onDubVolumeChange={dubVolume=it})
                 }
             }
         }
@@ -262,26 +272,75 @@ private fun SafaTvApp() {
     } }, update={it.player=player})
 }
 
-@Composable private fun ToolsPanel(online: Boolean, offline: Boolean, onOnline:(Boolean)->Unit, onOffline:(Boolean)->Unit) {
-    Column(Modifier.fillMaxSize().clip(RoundedCornerShape(20.dp)).background(Glass)
-        .border(1.dp, Gold.copy(alpha=.45f), RoundedCornerShape(20.dp)).padding(18.dp)) {
-        Text("ابزارها و تنظیمات دوبله", color=Gold, fontSize=20.sp, fontWeight=FontWeight.Bold)
-        Text("مدیریت زبان، گفتار، ترجمه و صدای دوبله", color=Muted, fontSize=12.sp)
-        Spacer(Modifier.height(14.dp))
+@Composable private fun ToolsPanel(
+    offline:Boolean, onOffline:(Boolean)->Unit,
+    onBack:()->Unit, onPickFile:()->Unit, onPickFolder:()->Unit,
+    url:String, onUrlChange:(String)->Unit, onImportUrl:()->Unit, loading:Boolean,
+    categories:List<String>, selectedCategory:String, onSelectCategory:(String)->Unit,
+    onAddCategory:(String)->Unit, onDeleteCategory:(String)->Unit,
+    volume:Float, onVolumeChange:(Float)->Unit, dubVolume:Float, onDubVolumeChange:(Float)->Unit
+) {
+    var newCategory by remember { mutableStateOf("") }
+    var language by remember { mutableStateOf("فارسی") }
+    Column(Modifier.fillMaxSize().clip(RoundedCornerShape(20.dp)).background(Color(0xCC167CB8))
+        .border(1.dp, Gold.copy(alpha=.75f), RoundedCornerShape(20.dp)).padding(12.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically) {
-            Text("اتصال دوبله زنده آفلاین", color=Pale, modifier=Modifier.weight(1f))
-            Switch(checked=offline, onCheckedChange=onOffline)
+            Text("ابزارها و تنظیمات", color=Color.White, fontSize=19.sp, fontWeight=FontWeight.Bold, modifier=Modifier.weight(1f))
+            OutlinedButton(onClick=onBack) { Icon(Icons.Default.ArrowBack, null); Text("بازگشت") }
         }
-        Row(verticalAlignment=Alignment.CenterVertically) {
-            Text("سرویس دوبله آنلاین", color=Pale, modifier=Modifier.weight(1f))
-            Switch(checked=online, onCheckedChange=onOnline)
+        Spacer(Modifier.height(6.dp))
+        androidx.compose.foundation.lazy.LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            item {
+                Text("مدیریت فهرست‌های M3U", color=Gold, fontWeight=FontWeight.Bold)
+                Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick=onPickFile, modifier=Modifier.weight(1f)) { Text("افزودن فایل M3U") }
+                    OutlinedButton(onClick=onPickFolder, modifier=Modifier.weight(1f)) { Text("افزودن پوشه") }
+                }
+                OutlinedTextField(value=url,onValueChange=onUrlChange,modifier=Modifier.fillMaxWidth(),singleLine=true,
+                    placeholder={Text("نشانی اینترنتی M3U / M3U8")},keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri),colors=fieldColors())
+                Button(onClick=onImportUrl,enabled=!loading,modifier=Modifier.fillMaxWidth()) { Text(if(loading) "در حال دریافت…" else "افزودن از نشانی اینترنتی") }
+                Text("گروه مقصد برای شبکه‌های جدید",color=Color.White,fontSize=12.sp)
+                Row(horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+                    (listOf("همه")+categories).forEach { group ->
+                        FilterChip(selected=selectedCategory==group,onClick={onSelectCategory(group)},label={Text(group,fontSize=10.sp)})
+                    }
+                }
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    OutlinedTextField(value=newCategory,onValueChange={newCategory=it},modifier=Modifier.weight(1f),singleLine=true,
+                        placeholder={Text("نام پوشه جدید مثل آسیا")},colors=fieldColors())
+                    Button(onClick={onAddCategory(newCategory);newCategory=""}) { Text("افزودن") }
+                }
+                categories.forEach { group ->
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Text("پوشه $group",color=Color.White,modifier=Modifier.weight(1f),fontSize=12.sp)
+                        IconButton(onClick={onDeleteCategory(group)}) { Icon(Icons.Default.Delete,null,tint=Gold) }
+                    }
+                }
+            }
+            item {
+                Divider(color=Gold.copy(alpha=.6f))
+                Text("اتصال دوبله و زبان",color=Gold,fontWeight=FontWeight.Bold)
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Text("فعال‌سازی دوبله زنده (پس از اتصال موتور گفتار به صدای پخش)",color=Color.White,modifier=Modifier.weight(1f), fontSize=11.sp)
+                    Switch(checked=offline,onCheckedChange=onOffline, enabled=false)
+                }
+                Text("زبان خروجی",color=Color.White)
+                Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    listOf("فارسی","انگلیسی","ترکی","عربی").forEach { lang ->
+                        FilterChip(selected=language==lang,onClick={language=lang},label={Text(lang)})
+                    }
+                }
+                Text("میزان صدای شبکه",color=Color.White,fontSize=12.sp)
+                Slider(value=volume,onValueChange=onVolumeChange)
+                Text("میزان صدای دوبله",color=Color.White,fontSize=12.sp)
+                Slider(value=dubVolume,onValueChange=onDubVolumeChange)
+            }
+            item {
+                Divider(color=Gold.copy(alpha=.6f))
+                Text("موتورهای آفلاین و دانلود زبان‌ها",color=Gold,fontWeight=FontWeight.Bold)
+                OfflineLanguageTools()
+            }
         }
-        Text("تنظیم میزان صدای شبکه و دوبله در پنجره پخش قرار دارد.", color=Gold, fontSize=12.sp)
-        Spacer(Modifier.height(12.dp))
-        Text("وضعیت موتورهای هوش مصنوعی", color=Pale, fontWeight=FontWeight.Bold)
-        Text("در این بسته موتور ASR، ترجمه و TTS و فایل مدل‌ها وجود ندارد. برای دوبله واقعی باید مدل‌های دارای مجوز و موتور سازگار به پروژه اضافه و روی دستگاه آزمایش شوند؛ کلید دوبله در این نسخه به‌تنهایی پردازش صوت انجام نمی‌دهد.", color=Muted, fontSize=12.sp)
-        Spacer(Modifier.height(8.dp))
-        Text("دانلود زبان‌ها پس از افزودن کاتالوگ معتبر مدل و نشانی فایل‌ها قابل پیاده‌سازی است؛ از نمایش دانلود ساختگی خودداری شده است.", color=Gold, fontSize=11.sp)
     }
 }
 
