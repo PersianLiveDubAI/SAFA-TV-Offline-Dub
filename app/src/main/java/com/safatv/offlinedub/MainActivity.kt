@@ -220,7 +220,7 @@ private fun SafaTvApp() {
                                 OutlinedTextField(value=url, onValueChange={url=it}, modifier=Modifier.fillMaxWidth(),
                                     placeholder={Text("آدرس M3U / M3U8", fontSize=10.sp)}, singleLine=true,
                                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri), colors=fieldColors())
-                                Button(onClick={loadUrl}, enabled=!loading, modifier=Modifier.fillMaxWidth()) {
+                                Button(onClick={loadUrl()}, enabled=!loading, modifier=Modifier.fillMaxWidth()) {
                                     Text(if(loading) "در حال دریافت…" else "افزودن از اینترنت")
                                 }
                             }
