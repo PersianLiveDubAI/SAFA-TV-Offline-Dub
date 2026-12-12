@@ -141,7 +141,7 @@ private fun SafaTvApp() {
         }
     }
 
-    fun loadUrl() {
+    fun importM3uFromUrl() {
         if (url.isBlank()) { status = "نشانی M3U را وارد کنید."; return }
         scope.launch {
             loading = true
@@ -220,7 +220,7 @@ private fun SafaTvApp() {
                                 OutlinedTextField(value=url, onValueChange={url=it}, modifier=Modifier.fillMaxWidth(),
                                     placeholder={Text("آدرس M3U / M3U8", fontSize=10.sp)}, singleLine=true,
                                     keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri), colors=fieldColors())
-                                Button(onClick={loadUrl()}, enabled=!loading, modifier=Modifier.fillMaxWidth()) {
+                                Button(onClick={importM3uFromUrl()}, enabled=!loading, modifier=Modifier.fillMaxWidth()) {
                                     Text(if(loading) "در حال دریافت…" else "افزودن از اینترنت")
                                 }
                             }
