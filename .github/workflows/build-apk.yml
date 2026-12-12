@@ -1,72 +1,38 @@
-Skip to content
-PersianLiveDubAI
-SAFA-TV-Offline-Dub
-Repository navigation
-Code
-Issues
-Pull requests
-Build SAFA TV APK
-Update AndroidManifest.xml #5
-Annotations
-1 error and 2 warnings
-build
-failed 1 minute ago in 45s
-4s
-4s
-0s
-10s
-21s
-Run gradle assembleDebug
-Starting a Gradle Daemon (subsequent builds will be faster)
-Calculating task graph as no cached configuration is available for tasks: assembleDebug
-> Task :app:preBuild UP-TO-DATE
-> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
-> Task :app:preDebugBuild UP-TO-DATE
-> Task :app:mergeDebugNativeDebugMetadata NO-SOURCE
-> Task :app:generateDebugResValues
-> Task :app:createDebugCompatibleScreenManifests
-> Task :app:generateDebugResources
-> Task :app:javaPreCompileDebug
-> Task :app:packageDebugResources
-> Task :app:mapDebugSourceSetPaths
-> Task :app:extractDeepLinksDebug
-> Task :app:checkDebugAarMetadata
-> Task :app:mergeDebugShaders
-> Task :app:compileDebugShaders NO-SOURCE
-> Task :app:generateDebugAssets UP-TO-DATE
-> Task :app:mergeDebugAssets
-> Task :app:compressDebugAssets
-> Task :app:processDebugMainManifest FAILED
-> Task :app:desugarDebugFileDependencies
-> Task :app:parseDebugLocalResources
-> Task :app:mergeDebugResources
 
-gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run-1797097543287.json
+name: Build SAFA TV APK
 
-[Incubating] Problems report is available at: file:///home/runner/work/SAFA-TV-Offline-Dub/SAFA-TV-Offline-Dub/build/reports/problems/problems-report.html
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
 
-Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+jobs:
+  build:
+    runs-on: ubuntu-latest
 
-You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
-For more on this, please refer to https://docs.gradle.org/9.9.3/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
-FAILURE: Build failed with an exception.
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
 
-* What went wrong:
-0s
-2s
-1s
-0s
-0s
-Footer
-© 2026 GitHub, Inc.
-Footer navigation
-Terms
-Privacy
-Security
-Status
-Community
-Docs
-Contact
-Manage cookies
-Do not share my personal information
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Check Manifest XML
+        run: python3 -c "import xml.etree.ElementTree as ET; ET.parse('SAFA-TV-Offline-Dub/app/src/main/AndroidManifest.xml'); print('XML OK')"
+
+      - name: Build APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SAFA-TV-APK
+          path: SAFA-TV-Offline-Dub/app/build/outputs/apk/debug/*.apk
