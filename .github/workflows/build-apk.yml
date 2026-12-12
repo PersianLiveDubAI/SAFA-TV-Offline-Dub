@@ -1,12 +1,11 @@
 
-name: Android APK Build
+name: SAFA-TV Android APK Build
 
 on:
   workflow_dispatch:
   push:
     branches:
       - main
-  pull_request:
 
 jobs:
   build:
@@ -17,7 +16,21 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Java JDK 17
+      - name: Show Project Structure
+        run: |
+          echo "===== PROJECT FILES ====="
+          ls -la
+          echo "===== BUILD FILES ====="
+          find . -maxdepth 6 -type f \( \
+            -name "gradlew" -o \
+            -name "build.gradle" -o \
+            -name "build.gradle.kts" -o \
+            -name "settings.gradle" -o \
+            -name "settings.gradle.kts" -o \
+            -name "pom.xml" \
+          \) -print
+
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -28,22 +41,52 @@ jobs:
         with:
           packages: ''
 
-      - name: Install Android SDK Packages
+      - name: Install Android SDK
         run: |
           sdkmanager "platform-tools"
           sdkmanager "platforms;android-35"
           sdkmanager "build-tools;35.0.0"
 
-      - name: Grant Gradle Permission
-        run: chmod +x ./gradlew
+      - name: Find Gradle Project
+        id: project
+        shell: bash
+        run: |
+          if [ -f "./gradlew" ]; then
+            echo "dir=." >> "$GITHUB_OUTPUT"
+            echo "wrapper=true" >> "$GITHUB_OUTPUT"
+          else
+            WRAPPER=$(find . -maxdepth 6 -type f -name gradlew | head -n 1)
+            if [ -n "$WRAPPER" ]; then
+              DIR=$(dirname "$WRAPPER")
+              echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+              echo "wrapper=true" >> "$GITHUB_OUTPUT"
+            else
+              BUILD=$(find . -maxdepth 6 -type f \( -name build.gradle -o -name build.gradle.kts \) | head -n 1)
+              if [ -n "$BUILD" ]; then
+                DIR=$(dirname "$BUILD")
+                echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+                echo "wrapper=false" >> "$GITHUB_OUTPUT"
+              else
+                echo "No Gradle project found."
+                exit 1
+              fi
+            fi
+          fi
 
-      - name: Build APK
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
+      - name: Build Debug APK
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          if [ "${{ steps.project.outputs.wrapper }}" = "true" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug --no-daemon --stacktrace
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: SAFA-TV-Offline-Dub-APK
+          name: SAFA-TV-APK
           path: "**/build/outputs/apk/debug/*.apk"
           if-no-files-found: error
           retention-days: 7
