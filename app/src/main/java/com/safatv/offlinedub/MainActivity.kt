@@ -13,6 +13,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -21,6 +25,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import coil.compose.AsyncImage
+import org.json.JSONArray
+import org.json.JSONObject
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,9 +59,11 @@ import java.net.URL
 private val Navy = Color(0xFF031B2B)
 private val Blue = Color(0xFF07516A)
 private val Glass = Color(0xB91C8298)
-private val Gold = Color(0xFF8AF7F0)
-private val Pale = Color(0xFFE4FFFF)
-private val Muted = Color(0xFF9DDDE2)
+private val Gold = Color(0xFFFFD166)
+private val Pale = Color(0xFFFFF2D0)
+private val Muted = Color(0xFFE5C98A)
+
+private data class SavedPlaylist(val name: String, val address: String)
 
 data class TvChannel(val name: String, val streamUrl: String, val logoUrl: String? = null, val source: String = "", val category: String = "همه")
 
@@ -96,9 +105,14 @@ private fun SafaTvApp() {
     var full by remember { mutableStateOf(false) }
     var offlineDub by remember { mutableStateOf(false) }
     var volume by remember { mutableFloatStateOf(1f) }
-    var dubVolume by remember { mutableFloatStateOf(1f) }
     var categories by remember { mutableStateOf(listOf("ایران", "اروپا", "ترکیه")) }
     var selectedCategory by remember { mutableStateOf("همه") }
+    var savedPlaylists by remember { mutableStateOf(readSavedPlaylists(context)) }
+    var showSaveDialog by remember { mutableStateOf(false) }
+    var playlistName by remember { mutableStateOf("") }
+    var pendingPlaylistAddress by remember { mutableStateOf("") }
+    var pendingPlaylistChannels by remember { mutableStateOf(emptyList<TvChannel>()) }
+    var brightness by remember { mutableFloatStateOf(0.65f) }
 
     LaunchedEffect(full) {
         val decor = (context as? Activity)?.window?.decorView ?: return@LaunchedEffect
@@ -120,6 +134,39 @@ private fun SafaTvApp() {
         status = "${items.size} شبکه اضافه شد."
     }
 
+    fun askToSavePlaylist(address: String, items: List<TvChannel>, suggestedName: String) {
+        pendingPlaylistAddress = address
+        pendingPlaylistChannels = items
+        playlistName = suggestedName.ifBlank { "فهرست جدید" }
+        showSaveDialog = true
+    }
+
+    fun savePendingPlaylist() {
+        val name = playlistName.trim().ifBlank { "فهرست ${savedPlaylists.size + 1}" }
+        val entry = SavedPlaylist(name, pendingPlaylistAddress)
+        savedPlaylists = savedPlaylists.filterNot { it.address == entry.address } + entry
+        writeSavedPlaylists(context, savedPlaylists)
+        addChannels(pendingPlaylistChannels, pendingPlaylistAddress)
+        status = "فهرست «$name» ذخیره و بارگذاری شد."
+        pendingPlaylistChannels = emptyList()
+        showSaveDialog = false
+    }
+
+    fun loadSavedPlaylist(item: SavedPlaylist) {
+        scope.launch {
+            loading = true
+            try {
+                val parsed = withContext(Dispatchers.IO) {
+                    if (item.address.startsWith("content://")) M3uParser.fromUri(context, Uri.parse(item.address))
+                    else M3uParser.fromUrl(item.address)
+                }
+                addChannels(parsed, item.address)
+                status = "فهرست «${item.name}» بارگذاری شد."
+            } catch (e: Exception) { status = "بارگذاری فهرست ناموفق بود: ${e.localizedMessage ?: "خطا"}" }
+            loading = false
+        }
+    }
+
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
@@ -129,7 +176,8 @@ private fun SafaTvApp() {
                 } catch (_: Exception) {}
                 try {
                     val parsed = withContext(Dispatchers.IO) { M3uParser.fromUri(context, uri) }
-                    addChannels(parsed, uri.toString())
+                    val suggested = DocumentFile.fromSingleUri(context, uri)?.name?.substringBeforeLast('.') ?: "فهرست فایل"
+                    askToSavePlaylist(uri.toString(), parsed, suggested)
                 } catch (e: Exception) { status = "خطا در خواندن فایل: ${e.message}" }
                 loading = false
             }
@@ -168,7 +216,8 @@ private fun SafaTvApp() {
             loading = true
             try {
                 val result = withContext(Dispatchers.IO) { M3uParser.fromUrl(url.trim()) }
-                addChannels(result, url.trim())
+                val suggested = runCatching { URL(url.trim()).host }.getOrDefault("فهرست اینترنتی")
+                askToSavePlaylist(url.trim(), result, suggested)
             } catch (e: Exception) { status = "بارگذاری ناموفق: ${e.message}" }
             loading = false
         }
@@ -190,6 +239,21 @@ private fun SafaTvApp() {
                     if (full) {
                         Box(Modifier.fillMaxSize().background(Color.Black)) {
                             PlayerSurface(player, Modifier.fillMaxSize())
+                            Box(Modifier.fillMaxSize().pointerInput(player) {
+                                detectVerticalDragGestures { change, dragAmount ->
+                                    val rightSide = change.position.x >= size.width / 2f
+                                    if (rightSide) { player.volume = (player.volume - dragAmount / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f); volume = player.volume }
+                                    else {
+                                        val activity = context as? Activity
+                                        if (activity != null) {
+                                            val current = activity.window.attributes.screenBrightness.let { if (it < 0f) brightness else it }
+                                            brightness = (current - dragAmount / size.height.coerceAtLeast(1f)).coerceIn(0.05f, 1f)
+                                            val params = activity.window.attributes; params.screenBrightness = brightness; activity.window.attributes = params
+                                        }
+                                    }
+                                    change.consume()
+                                }
+                            }) { }
                             FilledTonalButton(onClick={full=false}, modifier=Modifier.align(Alignment.TopStart).padding(10.dp),
                                 contentPadding=PaddingValues(10.dp)) {
                                 Icon(Icons.Default.Close, "بازگشت به فهرست")
@@ -198,18 +262,18 @@ private fun SafaTvApp() {
                     } else {
                         CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
                         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-                            Column(Modifier.weight(0.29f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
+                            Column(Modifier.weight(0.22f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
                                 .background(Glass).border(1.dp, Gold.copy(alpha=.4f), RoundedCornerShape(18.dp)).padding(6.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
-                                        Text("SAFA", color=Color.White, fontSize=16.sp, fontWeight=FontWeight.ExtraBold, letterSpacing=2.sp)
+                                        Text("SAFA", color=Gold, fontSize=16.sp, fontWeight=FontWeight.ExtraBold, letterSpacing=2.sp)
                                         Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                                             Box(Modifier.size(7.dp).clip(CircleShape).background(if (offlineDub) Color(0xFF43D17A) else Color(0xFFFF6B6B)))
-                                            Text(if (offlineDub) "دوبله آفلاین: متصل" else "دوبله آفلاین: قطع", color=Color.White, fontSize=9.sp)
+                                            Text(if (offlineDub) "دوبله آفلاین: روشن" else "دوبله آفلاین: خاموش", color=Gold, fontSize=9.sp)
                                         }
                                     }
                                     TextButton(onClick={tab=true}, contentPadding=PaddingValues(horizontal=5.dp, vertical=0.dp)) {
-                                        Text("اتصال", color=Color.White, fontSize=10.sp)
+                                        Text("اتصال", color=Gold, fontSize=10.sp)
                                     }
                                 }
                                 Spacer(Modifier.height(3.dp))
@@ -222,14 +286,6 @@ private fun SafaTvApp() {
                                     colors=fieldColors()
                                 )
                                 Spacer(Modifier.height(3.dp))
-                                Row(verticalAlignment=Alignment.CenterVertically) {
-                                    Text("شبکه‌ها (${channels.size})", color=Gold, fontWeight=FontWeight.Bold, modifier=Modifier.weight(1f))
-                                    IconButton(onClick={ if (sources.isNotEmpty()) {
-                                        val last=sources.last(); channels=channels.filterNot{it.source==last}; sources=sources.dropLast(1)
-                                        if (selected>=channels.size) selected=-1
-                                        status="آخرین فهرست حذف شد."
-                                    } else status="فهرستی برای حذف وجود ندارد." }) { Icon(Icons.Default.Delete, "حذف آخرین فهرست", tint=Gold) }
-                                }
                                 LazyColumn(Modifier.weight(1f), verticalArrangement=Arrangement.spacedBy(3.dp)) {
                                     val filtered=channels.withIndex().filter { it.value.name.contains(search, true) && (selectedCategory == "همه" || it.value.category == selectedCategory) }
                                     itemsIndexed(filtered) { _, entry ->
@@ -241,8 +297,10 @@ private fun SafaTvApp() {
                                                 try { player.setMediaItem(MediaItem.fromUri(c.streamUrl)); player.prepare(); player.playWhenReady=true }
                                                 catch (_: Exception) { status="نشانی این شبکه معتبر نیست." }
                                             }.padding(horizontal=3.dp, vertical=1.dp), verticalAlignment=Alignment.CenterVertically) {
-                                            Box(Modifier.size(21.dp).clip(CircleShape).background(Color(0xFF0A2B50)), contentAlignment=Alignment.Center) {
-                                                Icon(Icons.Default.Tv, null, tint=Gold, modifier=Modifier.size(14.dp))
+                                            Box(Modifier.size(25.dp).clip(CircleShape).background(Color(0xFF0A2B50)), contentAlignment=Alignment.Center) {
+                                                if (!c.logoUrl.isNullOrBlank()) {
+                                                    AsyncImage(model=c.logoUrl, contentDescription=c.name, modifier=Modifier.fillMaxSize().clip(CircleShape))
+                                                } else Icon(Icons.Default.Tv, null, tint=Gold, modifier=Modifier.size(15.dp))
                                             }
                                             Spacer(Modifier.width(6.dp))
                                             Text(c.name, color=Pale, fontSize=9.sp, maxLines=1)
@@ -251,39 +309,61 @@ private fun SafaTvApp() {
                                 }
                                 Text(status, color=Muted, fontSize=9.sp, maxLines=2)
                             }
-                            Column(Modifier.weight(0.71f).fillMaxHeight(), verticalArrangement=Arrangement.spacedBy(7.dp)) {
-                                Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                                    .border(1.5.dp, Brush.linearGradient(listOf(Color(0xFFB8FFFF), Color(0xFF11B9C8), Color(0xFF08718C))), RoundedCornerShape(18.dp)).background(Color.Black)) {
+                            Column(Modifier.weight(0.78f).fillMaxHeight(), verticalArrangement=Arrangement.spacedBy(0.dp)) {
+                                Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                    .border(1.dp, Gold.copy(alpha=.65f), RoundedCornerShape(10.dp)).background(Color.Black)) {
                                     PlayerSurface(player, Modifier.fillMaxSize())
+                                    Box(Modifier.fillMaxSize().pointerInput(player) {
+                                        detectVerticalDragGestures { change, dragAmount ->
+                                            val rightSide = change.position.x >= size.width / 2f
+                                            if (rightSide) { player.volume = (player.volume - dragAmount / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f); volume = player.volume }
+                                            else {
+                                                val activity = context as? Activity
+                                                if (activity != null) {
+                                                    val current = activity.window.attributes.screenBrightness.let { if (it < 0f) brightness else it }
+                                                    brightness = (current - dragAmount / size.height.coerceAtLeast(1f)).coerceIn(0.05f, 1f)
+                                                    val params = activity.window.attributes
+                                                    params.screenBrightness = brightness
+                                                    activity.window.attributes = params
+                                                }
+                                            }
+                                            change.consume()
+                                        }
+                                    }) { }
                                     Text(channels.getOrNull(selected)?.name ?: "پنجره پخش", Modifier.align(Alignment.TopStart).padding(10.dp),
                                         color=Gold, fontWeight=FontWeight.Bold)
                                     IconButton(onClick={full=true}, modifier=Modifier.align(Alignment.TopEnd).padding(5.dp)) {
                                         Icon(Icons.Default.Fullscreen, "بزرگ‌نمایی", tint=Gold)
                                     }
-                                }
-                                Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-                                    Text("صدا", color=Gold, fontSize=11.sp)
-                                    Slider(value=volume, onValueChange={volume=it; player.volume=it}, modifier=Modifier.weight(1f))
-                                    Text("${(volume*100).toInt()}٪", color=Pale, fontSize=10.sp)
-                                    OutlinedButton(onClick={tab=true}) { Icon(Icons.Default.Settings,null); Text("ابزارها") }
+                                    FilledTonalButton(onClick={tab=true}, modifier=Modifier.align(Alignment.BottomEnd).padding(8.dp), contentPadding=PaddingValues(horizontal=8.dp, vertical=3.dp)) {
+                                        Icon(Icons.Default.Settings, null); Text("ابزارها", fontSize=10.sp)
+                                    }
                                 }
                             }
                         }
                         }
                     }
-                } else {
-                    ToolsPanel(offlineDub, {offlineDub=it},
-                        onBack={offlineDub=false; tab=false}, onPickFile={filePicker.launch(arrayOf("*/*"))},
-                        onPickFolder={folderPicker.launch(null)}, url=url, onUrlChange={url=it},
-                        onImportUrl={importM3uFromUrl()}, loading=loading,
-                        categories=categories, selectedCategory=selectedCategory,
-                        onSelectCategory={selectedCategory=it},
-                        onAddCategory={name -> if(name.isNotBlank() && name !in categories) categories=categories+name.trim()},
-                        onDeleteCategory={name -> if(name !in listOf("ایران","اروپا","ترکیه")) { categories=categories-name; channels=channels.map { if(it.category==name) it.copy(category="همه") else it } } },
-                        volume=volume, onVolumeChange={volume=it; player.volume=it},
-                        dubVolume=dubVolume, onDubVolumeChange={dubVolume=it})
                 }
+                ToolsPanel(offlineDub, {offlineDub=it},
+                    modifier=if (tab) Modifier else Modifier.size(0.dp),
+                    onBack={tab=false}, onPickFile={filePicker.launch(arrayOf("*/*"))},
+                    onPickFolder={folderPicker.launch(null)}, url=url, onUrlChange={url=it},
+                    onImportUrl={importM3uFromUrl()}, loading=loading,
+                    savedPlaylists=savedPlaylists, onLoadPlaylist={loadSavedPlaylist(it)},
+                    onDeletePlaylist={item -> savedPlaylists=savedPlaylists.filterNot { it.address==item.address }; writeSavedPlaylists(context,savedPlaylists); channels=channels.filterNot { it.source==item.address }; sources=sources.filterNot { it==item.address }; status="فهرست حذف شد."},
+                    categories=categories, selectedCategory=selectedCategory,
+                    onSelectCategory={selectedCategory=it},
+                    onAddCategory={name -> if(name.isNotBlank() && name !in categories) categories=categories+name.trim()},
+                    onDeleteCategory={name -> if(name !in listOf("ایران","اروپا","ترکیه")) { categories=categories-name; channels=channels.map { if(it.category==name) it.copy(category="همه") else it } } },
+                    volume=volume, onVolumeChange={volume=it; player.volume=it})
             }
+        }
+        if (showSaveDialog) {
+            AlertDialog(onDismissRequest={ showSaveDialog=false },
+                title={ Text("ذخیره فهرست M3U", color=Gold) },
+                text={ Column { Text("برای این فهرست یک نام انتخاب کنید.", color=Pale); OutlinedTextField(value=playlistName,onValueChange={playlistName=it},singleLine=true,modifier=Modifier.fillMaxWidth(),colors=fieldColors()) } },
+                confirmButton={ TextButton(onClick={savePendingPlaylist}) { Text("ذخیره و بارگذاری", color=Gold) } },
+                dismissButton={ TextButton(onClick={showSaveDialog=false}) { Text("انصراف", color=Pale) } })
         }
     }
 }
@@ -296,28 +376,29 @@ private fun SafaTvApp() {
 @Composable private fun PlayerSurface(player: ExoPlayer, modifier: Modifier) {
     AndroidView(modifier=modifier, factory={ ctx -> PlayerView(ctx).apply {
         this.player=player; useController=true; setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
     } }, update={it.player=player})
 }
 
 @Composable private fun ToolsPanel(
-    offline:Boolean, onOffline:(Boolean)->Unit,
+    offline:Boolean, onOffline:(Boolean)->Unit, modifier: Modifier = Modifier,
     onBack:()->Unit, onPickFile:()->Unit, onPickFolder:()->Unit,
     url:String, onUrlChange:(String)->Unit, onImportUrl:()->Unit, loading:Boolean,
+    savedPlaylists:List<SavedPlaylist>, onLoadPlaylist:(SavedPlaylist)->Unit, onDeletePlaylist:(SavedPlaylist)->Unit,
     categories:List<String>, selectedCategory:String, onSelectCategory:(String)->Unit,
     onAddCategory:(String)->Unit, onDeleteCategory:(String)->Unit,
-    volume:Float, onVolumeChange:(Float)->Unit, dubVolume:Float, onDubVolumeChange:(Float)->Unit
+    volume:Float, onVolumeChange:(Float)->Unit
 ) {
     var newCategory by remember { mutableStateOf("") }
-    var language by remember { mutableStateOf("فارسی") }
-    Column(Modifier.fillMaxSize().clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Color(0xEE07516A), Color(0xDD087F91), Color(0xEE031B2B))))
+    Column(modifier.fillMaxSize().clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Color(0xEE07516A), Color(0xDD087F91), Color(0xEE031B2B))))
         .border(1.dp, Gold.copy(alpha=.75f), RoundedCornerShape(20.dp)).padding(12.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically) {
-            Text("ابزارها و تنظیمات", color=Color.White, fontSize=19.sp, fontWeight=FontWeight.Bold, modifier=Modifier.weight(1f))
+            Text("ابزارها و تنظیمات", color=Gold, fontSize=19.sp, fontWeight=FontWeight.Bold, modifier=Modifier.weight(1f))
             OutlinedButton(onClick=onBack) { Icon(Icons.Default.ArrowBack, null); Text("بازگشت") }
         }
         Spacer(Modifier.height(6.dp))
-        androidx.compose.foundation.lazy.LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            item {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            run {
                 Text("مدیریت فهرست‌های M3U", color=Gold, fontWeight=FontWeight.Bold)
                 Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick=onPickFile, modifier=Modifier.weight(1f)) { Text("افزودن فایل M3U") }
@@ -326,7 +407,19 @@ private fun SafaTvApp() {
                 OutlinedTextField(value=url,onValueChange=onUrlChange,modifier=Modifier.fillMaxWidth(),singleLine=true,
                     placeholder={Text("نشانی اینترنتی M3U / M3U8")},keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri),colors=fieldColors())
                 Button(onClick=onImportUrl,enabled=!loading,modifier=Modifier.fillMaxWidth()) { Text(if(loading) "در حال دریافت…" else "افزودن از نشانی اینترنتی") }
-                Text("گروه مقصد برای شبکه‌های جدید",color=Color.White,fontSize=12.sp)
+                Text("فهرست‌های ذخیره‌شده", color=Gold, fontWeight=FontWeight.Bold, fontSize=13.sp)
+                if (savedPlaylists.isEmpty()) Text("هنوز فهرست M3U ذخیره نشده است.", color=Muted, fontSize=10.sp)
+                savedPlaylists.forEach { item ->
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).clickable { onLoadPlaylist(item) }.padding(vertical=3.dp)) {
+                            Text(item.name, color=Pale, fontSize=12.sp, maxLines=1)
+                            Text(item.address, color=Muted, fontSize=9.sp, maxLines=1)
+                        }
+                        IconButton(onClick={onLoadPlaylist(item)}) { Icon(Icons.Default.PlayArrow, "بارگذاری", tint=Gold) }
+                        IconButton(onClick={onDeletePlaylist(item)}) { Icon(Icons.Default.Delete, "حذف", tint=Gold) }
+                    }
+                }
+                Text("گروه مقصد برای شبکه‌های جدید",color=Gold,fontSize=12.sp)
                 Row(horizontalArrangement=Arrangement.spacedBy(5.dp)) {
                     (listOf("همه")+categories).forEach { group ->
                         FilterChip(selected=selectedCategory==group,onClick={onSelectCategory(group)},label={Text(group,fontSize=10.sp)})
@@ -339,36 +432,48 @@ private fun SafaTvApp() {
                 }
                 categories.forEach { group ->
                     Row(verticalAlignment=Alignment.CenterVertically) {
-                        Text("پوشه $group",color=Color.White,modifier=Modifier.weight(1f),fontSize=12.sp)
+                        Text("پوشه $group",color=Gold,modifier=Modifier.weight(1f),fontSize=12.sp)
                         IconButton(onClick={onDeleteCategory(group)}) { Icon(Icons.Default.Delete,null,tint=Gold) }
                     }
                 }
             }
-            item {
+            run {
                 Divider(color=Gold.copy(alpha=.6f))
                 Text("اتصال دوبله و زبان",color=Gold,fontWeight=FontWeight.Bold)
                 Row(verticalAlignment=Alignment.CenterVertically) {
-                    Text("اتصال دوبله آفلاین با تشخیص گفتار از میکروفون",color=Color.White,modifier=Modifier.weight(1f), fontSize=11.sp)
+                    Text("اتصال دوبله آفلاین با تشخیص گفتار از میکروفون",color=Gold,modifier=Modifier.weight(1f), fontSize=11.sp)
                     Switch(checked=offline,onCheckedChange=onOffline)
                 }
-                Text("زبان خروجی",color=Color.White)
-                Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                    listOf("فارسی","انگلیسی","ترکی","عربی").forEach { lang ->
-                        FilterChip(selected=language==lang,onClick={language=lang},label={Text(lang)})
-                    }
-                }
-                Text("میزان صدای شبکه",color=Color.White,fontSize=12.sp)
+                Text("زبان خروجی دوبله: فارسی", color=Gold, fontSize=12.sp)
+                Text("میزان صدای شبکه",color=Gold,fontSize=12.sp)
                 Slider(value=volume,onValueChange=onVolumeChange)
-                Text("میزان صدای دوبله",color=Color.White,fontSize=12.sp)
-                Slider(value=dubVolume,onValueChange=onDubVolumeChange)
             }
-            item {
+            run {
                 Divider(color=Gold.copy(alpha=.6f))
-                Text("موتورهای آفلاین، تشخیص گفتار و دانلود زبان‌ها",color=Color.White,fontWeight=FontWeight.Bold)
+                Text("موتورهای آفلاین، تشخیص گفتار و دانلود زبان‌ها",color=Gold,fontWeight=FontWeight.Bold)
                 OfflineLanguageTools(offlineDub = offline, onOfflineDubChange = onOffline)
             }
         }
     }
+}
+
+private fun readSavedPlaylists(context: android.content.Context): List<SavedPlaylist> {
+    return try {
+        val raw = context.getSharedPreferences("safa_playlists", android.content.Context.MODE_PRIVATE).getString("items", "[]") ?: "[]"
+        val array = JSONArray(raw)
+        (0 until array.length()).mapNotNull { index ->
+            val obj = array.optJSONObject(index) ?: return@mapNotNull null
+            val name = obj.optString("name"); val address = obj.optString("address")
+            if (name.isNotBlank() && address.isNotBlank()) SavedPlaylist(name, address) else null
+        }
+    } catch (_: Exception) { emptyList() }
+}
+
+private fun writeSavedPlaylists(context: android.content.Context, items: List<SavedPlaylist>) {
+    val array = JSONArray()
+    items.forEach { array.put(JSONObject().put("name", it.name).put("address", it.address)) }
+    context.getSharedPreferences("safa_playlists", android.content.Context.MODE_PRIVATE)
+        .edit().putString("items", array.toString()).apply()
 }
 
 private object M3uParser {
