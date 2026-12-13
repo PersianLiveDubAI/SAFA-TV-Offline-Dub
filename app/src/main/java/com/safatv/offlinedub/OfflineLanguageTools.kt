@@ -56,8 +56,8 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
-private val OfflineGold = androidx.compose.ui.graphics.Color(0xFFFFD166)
-private val OfflineSoft = androidx.compose.ui.graphics.Color(0xFFE9D9B0)
+private val OfflineGold = androidx.compose.ui.graphics.Color(0xFF54E8E0)
+private val OfflineSoft = androidx.compose.ui.graphics.Color(0xFFE1FCFF)
 private const val SAMPLE_RATE = 16000
 private const val WHISPER_DIR = "safa-whisper-tiny-multilingual"
 private const val PERSIAN_TTS_DIR = "vits-piper-fa_IR-gyro-medium"
@@ -525,14 +525,32 @@ private fun extractTarBz2(archive: File, destination: File) {
         }
     }
     val root = destination.canonicalFile
+    root.mkdirs()
     TarArchiveInputStream(BZip2CompressorInputStream(FileInputStream(archive))).use { tar ->
         var entry = tar.nextTarEntry
         while (entry != null) {
             val out = File(root, entry.name).canonicalFile
             require(out.path.startsWith(root.path + File.separator) || out == root) { "مسیر نامعتبر در فایل فشرده" }
-            if (entry.isDirectory) out.mkdirs() else {
+            if (entry.isDirectory) {
+                out.mkdirs()
+            } else {
+                // IMPORTANT: TarArchiveInputStream is a stream over the whole archive.
+                // copyTo() drains every following TAR entry, so extraction appears to
+                // reach 100% and then leaves missing/corrupt model files. Copy exactly
+                // this entry's declared size before advancing to the next entry.
+                require(entry.isFile) { "نوع فایل پشتیبانی‌نشده در آرشیو: ${entry.name}" }
                 out.parentFile?.mkdirs()
-                FileOutputStream(out).use { output -> tar.copyTo(output) }
+                var remaining = entry.size
+                FileOutputStream(out).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (remaining > 0L) {
+                        val read = tar.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                        if (read < 0) throw IllegalStateException("فایل ${entry.name} در آرشیو ناقص است.")
+                        output.write(buffer, 0, read)
+                        remaining -= read
+                    }
+                    output.fd.sync()
+                }
             }
             entry = tar.nextTarEntry
         }
