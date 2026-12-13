@@ -61,12 +61,12 @@ import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 
-private val Navy = Color(0xFF031B2B)
-private val Blue = Color(0xFF07516A)
-private val Glass = Color(0xB91C8298)
-private val Gold = Color(0xFFFFD166)
-private val Pale = Color(0xFFFFF2D0)
-private val Muted = Color(0xFFE5C98A)
+private val Navy = Color(0xFF1B0D05)
+private val Blue = Color(0xFF6A2F0B)
+private val Glass = Color(0xCC8A430F)
+private val Gold = Color(0xFFFFB52E)
+private val Pale = Color(0xFFFFE8C2)
+private val Muted = Color(0xFFE7A95A)
 
 private data class SavedPlaylist(val name: String, val address: String)
 
@@ -106,7 +106,7 @@ private fun SafaTvApp() {
 private fun ActivationScreen(onActivated: () -> Unit) {
     var password by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().background(Navy).padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF3B1706), Navy, Color(0xFF120803)))).padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Text("فعال‌سازی صفا تی‌وی", color = Gold, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
         Text("برای ورود، رمز فعال‌سازی را وارد کنید.", color = Pale, fontSize = 14.sp)
@@ -125,12 +125,12 @@ private fun SafaTvMainApp() {
     val player = remember {
         // Larger buffers and longer network timeouts help streams survive unstable/slow links.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(60_000, 240_000, 15_000, 35_000)
+            .setBufferDurationsMs(45_000, 180_000, 10_000, 20_000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val httpFactory = DefaultHttpDataSource.Factory()
-            .setConnectTimeoutMs(60_000)
-            .setReadTimeoutMs(120_000)
+            .setConnectTimeoutMs(45_000)
+            .setReadTimeoutMs(90_000)
             .setAllowCrossProtocolRedirects(true)
             .setUserAgent("SAFA-TV/1.2 (Android)")
         ExoPlayer.Builder(context)
@@ -270,7 +270,7 @@ private fun SafaTvMainApp() {
     }
 
     CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl) {
-        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF031B2B), Color(0xFF07516A), Color(0xFF12A6B5), Color(0xFF36E0D0), Color(0xFF06384F))))
+        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF170A04), Color(0xFF7A350B), Color(0xFFCA751A), Color(0xFF5A2508), Color(0xFF160903))))
             .drawBehind {
                 val goldPath = Path().apply {
                     moveTo(size.width * .04f, size.height * .18f)
@@ -309,7 +309,7 @@ private fun SafaTvMainApp() {
                         CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
                         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(9.dp)) {
                             Column(Modifier.weight(0.22f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
-                                .background(Glass).border(1.dp, Gold.copy(alpha=.4f), RoundedCornerShape(18.dp)).padding(6.dp)) {
+                                .background(Brush.linearGradient(listOf(Color(0xFFE08A22), Color(0xFF713009), Color(0xFF351406)))).border(1.5.dp, Gold.copy(alpha=.85f), RoundedCornerShape(18.dp)).padding(6.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
                                     Image(painter = painterResource(id = R.drawable.safa_logo), contentDescription = "نشان صفا تی‌وی",
                                         modifier = Modifier.size(38.dp).clip(RoundedCornerShape(9.dp)))
@@ -318,22 +318,22 @@ private fun SafaTvMainApp() {
                                         Text("SAFA TV", color=Gold, fontSize=14.sp, fontWeight=FontWeight.ExtraBold, letterSpacing=1.sp)
                                         Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(3.dp)) {
                                             Icon(Icons.Default.Send, contentDescription="تلگرام", tint=Color(0xFF35BDEB), modifier=Modifier.size(10.dp))
-                                            Text("Tnhabrayto@", color=Color(0xFFBDEEFF), fontSize=12.sp, maxLines=1)
+                                            Text("Tnhabrayto@", color=Color(0xFFFFD89A), fontSize=12.sp, maxLines=1)
                                         }
                                         Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                                             Box(Modifier.size(6.dp).clip(CircleShape).background(if (offlineDub) Color(0xFF43D17A) else Color(0xFFFF6B6B)))
-                                            Text(if (offlineDub) "دوبله آفلاین: روشن" else "دوبله آفلاین: خاموش", color=Gold, fontSize=11.sp)
+                                            Text(if (offlineDub) "دوبله آفلاین: روشن" else "دوبله آفلاین: خاموش", color=Gold, fontSize=12.sp)
                                         }
                                     }
                                     TextButton(onClick={tab=true}, contentPadding=PaddingValues(horizontal=5.dp, vertical=0.dp)) {
-                                        Text("اتصال", color=Gold, fontSize=11.sp)
+                                        Text("اتصال", color=Gold, fontSize=12.sp)
                                     }
                                 }
                                 Spacer(Modifier.height(3.dp))
                                 OutlinedTextField(
                                     value=search, onValueChange={search=it},
-                                    modifier=Modifier.fillMaxWidth(0.82f).height(42.dp).align(Alignment.CenterHorizontally),
-                                    placeholder={Text("جستجوی شبکه", fontSize=11.sp)},
+                                    modifier=Modifier.fillMaxWidth(0.82f).height(32.dp).align(Alignment.CenterHorizontally),
+                                    placeholder={Text("جستجوی شبکه", fontSize=12.sp)},
                                     leadingIcon={Icon(Icons.Default.Search,null, modifier=Modifier.size(17.dp))},
                                     singleLine=true, textStyle=MaterialTheme.typography.labelSmall.copy(fontSize=12.sp),
                                     colors=fieldColors()
@@ -344,13 +344,13 @@ private fun SafaTvMainApp() {
                                     itemsIndexed(filtered) { _, entry ->
                                         val i=entry.index; val c=entry.value
                                         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                                            .background(if(i==selected) Color(0xAA926D28) else Color(0x663B78A8))
+                                            .background(if(i==selected) Color(0xCCB86A16) else Color(0x884E260D))
                                             .clickable {
                                                 selected=i
                                                 try { player.setMediaItem(MediaItem.fromUri(c.streamUrl)); player.prepare(); player.playWhenReady=true }
                                                 catch (_: Exception) { status="نشانی این شبکه معتبر نیست." }
                                             }.padding(horizontal=3.dp, vertical=1.dp), verticalAlignment=Alignment.CenterVertically) {
-                                            Box(Modifier.size(25.dp).clip(CircleShape).background(Color(0xFF0A2B50)), contentAlignment=Alignment.Center) {
+                                            Box(Modifier.size(25.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Color(0xFFFFC45C), Color(0xFF8B3D0A)))), contentAlignment=Alignment.Center) {
                                                 if (!c.logoUrl.isNullOrBlank()) {
                                                     AsyncImage(model=c.logoUrl, contentDescription=c.name, modifier=Modifier.fillMaxSize().clip(CircleShape))
                                                 } else Icon(Icons.Default.Tv, null, tint=Gold, modifier=Modifier.size(15.dp))
@@ -360,7 +360,7 @@ private fun SafaTvMainApp() {
                                         }
                                     }
                                 }
-                                Text(status, color=Muted, fontSize=11.sp, maxLines=2)
+                                Text(status, color=Muted, fontSize=12.sp, maxLines=2)
                             }
                             Column(Modifier.weight(0.78f).fillMaxHeight(), verticalArrangement=Arrangement.spacedBy(0.dp)) {
                                 Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(10.dp))
@@ -389,7 +389,7 @@ private fun SafaTvMainApp() {
                                         Icon(Icons.Default.Fullscreen, "بزرگ‌نمایی", tint=Gold)
                                     }
                                     FilledTonalButton(onClick={tab=true}, modifier=Modifier.align(Alignment.BottomEnd).padding(8.dp), contentPadding=PaddingValues(horizontal=8.dp, vertical=3.dp)) {
-                                        Icon(Icons.Default.Settings, null); Text("ابزارها", fontSize=11.sp)
+                                        Icon(Icons.Default.Settings, null); Text("ابزارها", fontSize=12.sp)
                                     }
                                 }
                             }
@@ -443,7 +443,7 @@ private fun SafaTvMainApp() {
     volume:Float, onVolumeChange:(Float)->Unit
 ) {
     var newCategory by remember { mutableStateOf("") }
-    Column(modifier.fillMaxSize().clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Color(0xEE07516A), Color(0xDD087F91), Color(0xEE031B2B))))
+    Column(modifier.fillMaxSize().clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Color(0xEEF0A12B), Color(0xDD873D0D), Color(0xEE2A1005))))
         .border(1.dp, Gold.copy(alpha=.75f), RoundedCornerShape(20.dp)).padding(12.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically) {
             Text("ابزارها و تنظیمات", color=Gold, fontSize=19.sp, fontWeight=FontWeight.Bold, modifier=Modifier.weight(1f))
@@ -461,7 +461,7 @@ private fun SafaTvMainApp() {
                     placeholder={Text("نشانی اینترنتی M3U / M3U8")},keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri),colors=fieldColors())
                 Button(onClick=onImportUrl,enabled=!loading,modifier=Modifier.fillMaxWidth()) { Text(if(loading) "در حال دریافت…" else "افزودن از نشانی اینترنتی") }
                 Text("فهرست‌های ذخیره‌شده", color=Gold, fontWeight=FontWeight.Bold, fontSize=14.sp)
-                if (savedPlaylists.isEmpty()) Text("هنوز فهرست M3U ذخیره نشده است.", color=Muted, fontSize=11.sp)
+                if (savedPlaylists.isEmpty()) Text("هنوز فهرست M3U ذخیره نشده است.", color=Muted, fontSize=12.sp)
                 savedPlaylists.forEach { item ->
                     Row(verticalAlignment=Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).clickable { onLoadPlaylist(item) }.padding(vertical=3.dp)) {
@@ -475,7 +475,7 @@ private fun SafaTvMainApp() {
                 Text("گروه مقصد برای شبکه‌های جدید",color=Gold,fontSize=13.sp)
                 Row(horizontalArrangement=Arrangement.spacedBy(5.dp)) {
                     (listOf("همه")+categories).forEach { group ->
-                        FilterChip(selected=selectedCategory==group,onClick={onSelectCategory(group)},label={Text(group,fontSize=11.sp)})
+                        FilterChip(selected=selectedCategory==group,onClick={onSelectCategory(group)},label={Text(group,fontSize=12.sp)})
                     }
                 }
                 Row(verticalAlignment=Alignment.CenterVertically) {
