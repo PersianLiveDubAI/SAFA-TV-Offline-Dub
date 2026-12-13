@@ -4,10 +4,13 @@ Android IPTV player with multilingual offline speech recognition, Persian offlin
 
 ## Changes in 0.4.2
 
-- Whisper and Persian Gyro voice downloads display a live percentage and determinate progress bar.
-- ML Kit translation downloads show an active progress indicator and completion state; ML Kit does not expose byte-level progress percentages through its public download API.
-- Added a custom SAFA TV satellite-dish and microphone launcher/app logo, plus a compact Telegram handle in the channel panel.
-- Reduced the channel search field height and typography slightly.
+- Whisper and Persian Gyro downloads now retry interrupted transfers and resume partial downloads when the server supports HTTP range requests.
+- Model installation is staged and validated before replacing the installed model; a failed install preserves the previous working model.
+- The app checks the full Whisper encoder/decoder/token files and the Piper model, tokens, and eSpeak data before enabling offline dubbing.
+- Download progress now reports separate extraction, validation, and installation phases instead of appearing stuck at 100%.
+- Translation readiness checks both the selected source-language model and the shared Persian target model.
+- Increased small interface text and made the channel search field slightly narrower.
+- Increased streaming buffers and HTTP timeouts to improve playback on slow or unstable internet connections.
 
 ## Changes in 0.4.1
 
