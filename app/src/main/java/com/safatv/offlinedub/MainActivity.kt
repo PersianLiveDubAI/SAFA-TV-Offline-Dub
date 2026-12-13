@@ -242,12 +242,12 @@ private fun SafaTvApp() {
                             Box(Modifier.fillMaxSize().pointerInput(player) {
                                 detectVerticalDragGestures { change, dragAmount ->
                                     val rightSide = change.position.x >= size.width / 2f
-                                    if (rightSide) { player.volume = (player.volume - dragAmount / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f); volume = player.volume }
+                                    if (rightSide) { player.volume = (player.volume - dragAmount / size.height.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f); volume = player.volume }
                                     else {
                                         val activity = context as? Activity
                                         if (activity != null) {
                                             val current = activity.window.attributes.screenBrightness.let { if (it < 0f) brightness else it }
-                                            brightness = (current - dragAmount / size.height.coerceAtLeast(1f)).coerceIn(0.05f, 1f)
+                                            brightness = (current - dragAmount / size.height.coerceAtLeast(1).toFloat()).coerceIn(0.05f, 1f)
                                             val params = activity.window.attributes; params.screenBrightness = brightness; activity.window.attributes = params
                                         }
                                     }
@@ -316,12 +316,12 @@ private fun SafaTvApp() {
                                     Box(Modifier.fillMaxSize().pointerInput(player) {
                                         detectVerticalDragGestures { change, dragAmount ->
                                             val rightSide = change.position.x >= size.width / 2f
-                                            if (rightSide) { player.volume = (player.volume - dragAmount / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f); volume = player.volume }
+                                            if (rightSide) { player.volume = (player.volume - dragAmount / size.height.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f); volume = player.volume }
                                             else {
                                                 val activity = context as? Activity
                                                 if (activity != null) {
                                                     val current = activity.window.attributes.screenBrightness.let { if (it < 0f) brightness else it }
-                                                    brightness = (current - dragAmount / size.height.coerceAtLeast(1f)).coerceIn(0.05f, 1f)
+                                                    brightness = (current - dragAmount / size.height.coerceAtLeast(1).toFloat()).coerceIn(0.05f, 1f)
                                                     val params = activity.window.attributes
                                                     params.screenBrightness = brightness
                                                     activity.window.attributes = params
@@ -362,7 +362,7 @@ private fun SafaTvApp() {
             AlertDialog(onDismissRequest={ showSaveDialog=false },
                 title={ Text("ذخیره فهرست M3U", color=Gold) },
                 text={ Column { Text("برای این فهرست یک نام انتخاب کنید.", color=Pale); OutlinedTextField(value=playlistName,onValueChange={playlistName=it},singleLine=true,modifier=Modifier.fillMaxWidth(),colors=fieldColors()) } },
-                confirmButton={ TextButton(onClick={savePendingPlaylist}) { Text("ذخیره و بارگذاری", color=Gold) } },
+                confirmButton={ TextButton(onClick={savePendingPlaylist()}) { Text("ذخیره و بارگذاری", color=Gold) } },
                 dismissButton={ TextButton(onClick={showSaveDialog=false}) { Text("انصراف", color=Pale) } })
         }
     }
