@@ -32,6 +32,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("com.google.mlkit:translate:17.0.3")\n    implementation("com.google.mlkit:common:18.11.0")
+    implementation("com.google.mlkit:translate:17.0.3")
+    implementation("com.google.mlkit:common:18.11.0")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
