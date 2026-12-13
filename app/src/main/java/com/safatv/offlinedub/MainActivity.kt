@@ -50,7 +50,7 @@ import java.net.URL
 private val Navy = Color(0xFF071A35)
 private val Blue = Color(0xFF123D70)
 private val Glass = Color(0xB94C9FD0)
-private val Gold = Color(0xFFFFD477)
+private val Gold = Color.White
 private val Pale = Color(0xFFEAF4FF)
 private val Muted = Color(0xFFB8CBE0)
 
@@ -181,20 +181,30 @@ private fun SafaTvApp() {
                     } else {
                         CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
                         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-                            Column(Modifier.weight(0.38f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
-                                .background(Glass).border(1.dp, Gold.copy(alpha=.4f), RoundedCornerShape(18.dp)).padding(9.dp)) {
-                                Column(Modifier.fillMaxWidth(), horizontalAlignment=Alignment.CenterHorizontally) {
-                                    Text("SAFA", color=Color.White, fontSize=19.sp, fontWeight=FontWeight.ExtraBold, letterSpacing=3.sp)
-                                    Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-                                        Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFFF6B6B)))
-                                        Text("اتصال دوبله آفلاین: قطع", color=Color.White, fontSize=10.sp)
+                            Column(Modifier.weight(0.43f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
+                                .background(Glass).border(1.dp, Gold.copy(alpha=.4f), RoundedCornerShape(18.dp)).padding(6.dp)) {
+                                OutlinedTextField(
+                                    value=search, onValueChange={search=it},
+                                    modifier=Modifier.fillMaxWidth().height(48.dp),
+                                    placeholder={Text("جستجوی شبکه", fontSize=10.sp)},
+                                    leadingIcon={Icon(Icons.Default.Search,null, modifier=Modifier.size(17.dp))},
+                                    singleLine=true, textStyle=MaterialTheme.typography.bodySmall,
+                                    colors=fieldColors()
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("SAFA", color=Color.White, fontSize=16.sp, fontWeight=FontWeight.ExtraBold, letterSpacing=2.sp)
+                                        Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                                            Box(Modifier.size(7.dp).clip(CircleShape).background(if (offlineDub) Color(0xFF43D17A) else Color(0xFFFF6B6B)))
+                                            Text(if (offlineDub) "دوبله آفلاین: متصل" else "دوبله آفلاین: قطع", color=Color.White, fontSize=9.sp)
+                                        }
+                                    }
+                                    TextButton(onClick={tab=true}, contentPadding=PaddingValues(horizontal=5.dp, vertical=0.dp)) {
+                                        Text("اتصال", color=Color.White, fontSize=10.sp)
                                     }
                                 }
-                                Spacer(Modifier.height(6.dp))
-                                OutlinedTextField(value=search, onValueChange={search=it}, modifier=Modifier.fillMaxWidth(),
-                                    placeholder={Text("جستجوی شبکه", fontSize=11.sp)}, leadingIcon={Icon(Icons.Default.Search,null)},
-                                    singleLine=true, colors=fieldColors())
-                                Spacer(Modifier.height(5.dp))
+                                Spacer(Modifier.height(3.dp))
                                 Row(verticalAlignment=Alignment.CenterVertically) {
                                     Text("شبکه‌ها (${channels.size})", color=Gold, fontWeight=FontWeight.Bold, modifier=Modifier.weight(1f))
                                     IconButton(onClick={ if (sources.isNotEmpty()) {
@@ -224,7 +234,7 @@ private fun SafaTvApp() {
                                 }
                                 Text(status, color=Muted, fontSize=9.sp, maxLines=2)
                             }
-                            Column(Modifier.weight(0.62f).fillMaxHeight(), verticalArrangement=Arrangement.spacedBy(7.dp)) {
+                            Column(Modifier.weight(0.57f).fillMaxHeight(), verticalArrangement=Arrangement.spacedBy(7.dp)) {
                                 Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(18.dp))
                                     .border(1.dp, Gold.copy(alpha=.5f), RoundedCornerShape(18.dp)).background(Color.Black)) {
                                     PlayerSurface(player, Modifier.fillMaxSize())
@@ -246,7 +256,7 @@ private fun SafaTvApp() {
                     }
                 } else {
                     ToolsPanel(offlineDub, {offlineDub=it},
-                        onBack={tab=false}, onPickFile={filePicker.launch(arrayOf("*/*"))},
+                        onBack={offlineDub=false; tab=false}, onPickFile={filePicker.launch(arrayOf("*/*"))},
                         onPickFolder={folderPicker.launch(null)}, url=url, onUrlChange={url=it},
                         onImportUrl={importM3uFromUrl()}, loading=loading,
                         categories=categories, selectedCategory=selectedCategory,
@@ -321,8 +331,8 @@ private fun SafaTvApp() {
                 Divider(color=Gold.copy(alpha=.6f))
                 Text("اتصال دوبله و زبان",color=Gold,fontWeight=FontWeight.Bold)
                 Row(verticalAlignment=Alignment.CenterVertically) {
-                    Text("فعال‌سازی دوبله زنده (پس از اتصال موتور گفتار به صدای پخش)",color=Color.White,modifier=Modifier.weight(1f), fontSize=11.sp)
-                    Switch(checked=offline,onCheckedChange=onOffline, enabled=false)
+                    Text("اتصال دوبله آفلاین با تشخیص گفتار از میکروفون",color=Color.White,modifier=Modifier.weight(1f), fontSize=11.sp)
+                    Switch(checked=offline,onCheckedChange=onOffline)
                 }
                 Text("زبان خروجی",color=Color.White)
                 Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -337,8 +347,8 @@ private fun SafaTvApp() {
             }
             item {
                 Divider(color=Gold.copy(alpha=.6f))
-                Text("موتورهای آفلاین و دانلود زبان‌ها",color=Gold,fontWeight=FontWeight.Bold)
-                OfflineLanguageTools()
+                Text("موتورهای آفلاین، تشخیص گفتار و دانلود زبان‌ها",color=Color.White,fontWeight=FontWeight.Bold)
+                OfflineLanguageTools(offlineDub = offline, onOfflineDubChange = onOffline)
             }
         }
     }

@@ -1,12 +1,23 @@
-
 package com.safatv.offlinedub
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -14,336 +25,280 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-
+import androidx.core.content.ContextCompat
 import com.google.mlkit.common.model.DownloadConditions
-import com.google.mlkit.common.model.RemoteModelManager
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
-import com.google.mlkit.nl.translate.TranslateRemoteModel
-
 import java.util.Locale
 
-private val OfflineGold = androidx.compose.ui.graphics.Color(0xFFFFD477)
-private val OfflinePale = androidx.compose.ui.graphics.Color(0xFFEAF4FF)
-private val OfflineMuted = androidx.compose.ui.graphics.Color(0xFFB8CBE0)
+private val OfflineWhite = androidx.compose.ui.graphics.Color.White
+private val OfflineSoft = androidx.compose.ui.graphics.Color(0xFFEAF4FF)
 
 @Composable
-fun OfflineLanguageTools() {
-
+fun OfflineLanguageTools(
+    offlineDub: Boolean,
+    onOfflineDubChange: (Boolean) -> Unit
+) {
     val context = LocalContext.current
 
-    val manager = remember {
-        RemoteModelManager.getInstance()
-    }
-
-    val langs = remember {
+    val languages = remember {
         listOf(
-            "انگلیسی" to TranslateLanguage.ENGLISH,
-            "عربی" to TranslateLanguage.ARABIC,
-            "ترکی" to TranslateLanguage.TURKISH,
-            "روسی" to TranslateLanguage.RUSSIAN,
-            "آلمانی" to TranslateLanguage.GERMAN,
-            "فرانسوی" to TranslateLanguage.FRENCH,
-            "عبری" to TranslateLanguage.HEBREW,
-            "چینی" to TranslateLanguage.CHINESE,
-            "ژاپنی" to TranslateLanguage.JAPANESE,
-            "اسپانیایی" to TranslateLanguage.SPANISH,
-            "هلندی" to TranslateLanguage.DUTCH
+            "انگلیسی" to (TranslateLanguage.ENGLISH to "en-US"),
+            "عربی" to (TranslateLanguage.ARABIC to "ar-SA"),
+            "ترکی" to (TranslateLanguage.TURKISH to "tr-TR"),
+            "روسی" to (TranslateLanguage.RUSSIAN to "ru-RU"),
+            "آلمانی" to (TranslateLanguage.GERMAN to "de-DE"),
+            "فرانسوی" to (TranslateLanguage.FRENCH to "fr-FR"),
+            "اسپانیایی" to (TranslateLanguage.SPANISH to "es-ES")
         )
     }
-
-    var selected by remember {
-        mutableStateOf(TranslateLanguage.ENGLISH)
-    }
-
-    var sourceText by remember {
-        mutableStateOf("Hello, welcome to SAFA TV")
-    }
-
-    var translatedText by remember {
-        mutableStateOf("")
-    }
-
-    var modelStatus by remember {
-        mutableStateOf("وضعیت مدل زبان بررسی نشده است.")
-    }
-
-    var busy by remember {
-        mutableStateOf(false)
-    }
-
-    var ttsStatus by remember {
-        mutableStateOf("در حال بررسی موتور گفتار دستگاه…")
-    }
-
-    var tts by remember {
-        mutableStateOf<TextToSpeech?>(null)
-    }
-
-    var translator by remember {
-        mutableStateOf<Translator?>(null)
-    }
+    var selected by remember { mutableStateOf(languages.first()) }
+    var recognizedText by remember { mutableStateOf("") }
+    var translatedText by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("برای شروع، زبان صدای شبکه را انتخاب کنید.") }
+    var translating by remember { mutableStateOf(false) }
+    var ttsStatus by remember { mutableStateOf("در حال بررسی موتور گفتار فارسی…") }
+    var tts by remember { mutableStateOf<TextToSpeech?>(null) }
+    var ttsReady by remember { mutableStateOf(false) }
+    var recognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
 
     DisposableEffect(context) {
-
         val engine = TextToSpeech(context) { result ->
-
-            ttsStatus =
-                if (result == TextToSpeech.SUCCESS) {
-
-                    val languageResult =
-                        tts?.setLanguage(Locale("fa"))
-                            ?: TextToSpeech.LANG_MISSING_DATA
-
-                    if (languageResult >= TextToSpeech.LANG_AVAILABLE) {
-                        "موتور گفتار آماده است."
-                    } else {
-                        "صدای فارسی روی گوشی نصب نیست."
-                    }
-
+            if (result == TextToSpeech.SUCCESS) {
+                val languageResult = tts?.setLanguage(Locale("fa", "IR"))
+                    ?: TextToSpeech.LANG_MISSING_DATA
+                ttsReady = languageResult >= TextToSpeech.LANG_AVAILABLE
+                ttsStatus = if (ttsReady) {
+                    "موتور گفتار فارسی آماده است."
                 } else {
-                    "موتور گفتار دستگاه راه‌اندازی نشد."
+                    "صدای فارسی نصب نیست؛ دکمه دانلود صدای فارسی را بزنید."
                 }
+            } else {
+                ttsReady = false
+                ttsStatus = "موتور گفتار دستگاه راه‌اندازی نشد."
+            }
         }
-
         tts = engine
-
         onDispose {
-            translator?.close()
-            translator = null
-
+            recognizer?.destroy()
+            recognizer = null
             engine.stop()
             engine.shutdown()
-
             tts = null
         }
     }
 
-    fun checkModel(language: String) {
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onOfflineDubChange(true)
+            status = "مجوز میکروفون داده شد؛ در حال اتصال دوبله آفلاین…"
+        } else {
+            status = "برای تشخیص گفتار، اجازه دسترسی به میکروفون لازم است."
+            onOfflineDubChange(false)
+        }
+    }
 
-        val model =
-            TranslateRemoteModel.Builder(language).build()
-
-        manager.isModelDownloaded(model)
-            .addOnSuccessListener { downloaded ->
-
-                modelStatus =
-                    if (downloaded) {
-                        "مدل ترجمه نصب است و برای ترجمه آفلاین آماده است."
-                    } else {
-                        "مدل این زبان هنوز دانلود نشده است."
+    fun translateAndSpeak(text: String) {
+        if (text.isBlank()) return
+        translating = true
+        recognizedText = text
+        status = "در حال ترجمه گفتار به فارسی…"
+        val options = TranslatorOptions.Builder()
+            .setSourceLanguage(selected.second.first)
+            .setTargetLanguage(TranslateLanguage.PERSIAN)
+            .build()
+        val translator: Translator = Translation.getClient(options)
+        translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
+            .addOnSuccessListener {
+                translator.translate(text)
+                    .addOnSuccessListener { result ->
+                        translatedText = result
+                        translating = false
+                        status = "ترجمه انجام شد."
+                        if (ttsReady) {
+                            tts?.speak(result, TextToSpeech.QUEUE_FLUSH, null, "safa-offline-dub")
+                        } else {
+                            ttsStatus = "برای پخش، ابتدا صدای فارسی را نصب کنید."
+                        }
+                        translator.close()
+                    }
+                    .addOnFailureListener { error ->
+                        translating = false
+                        status = "خطای ترجمه: ${error.localizedMessage ?: "نامشخص"}"
+                        translator.close()
                     }
             }
-            .addOnFailureListener {
-
-                modelStatus =
-                    "بررسی مدل ناموفق بود: ${it.localizedMessage}"
+            .addOnFailureListener { error ->
+                translating = false
+                status = "دانلود مدل ترجمه ناموفق: ${error.localizedMessage ?: "اتصال اینترنت را بررسی کنید"}"
+                translator.close()
             }
     }
 
-    LaunchedEffect(selected) {
-        checkModel(selected)
-    }
+    LaunchedEffect(offlineDub, selected) {
+        recognizer?.destroy()
+        recognizer = null
 
-    Column(
-        verticalArrangement = Arrangement.spacedBy(7.dp)
-    ) {
-
-        Text(
-            "دانلود مدل‌های ترجمه آفلاین",
-            color = OfflineGold,
-            fontSize = 15.sp
-        )
-
-        Text(
-            "مدل ترجمه به‌صورت رسمی از سرویس ML Kit دانلود می‌شود. پس از دانلود، ترجمه بدون اینترنت انجام می‌شود.",
-            color = OfflinePale,
-            fontSize = 11.sp
-        )
-
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-
-            items(langs) { (label, code) ->
-
-                FilterChip(
-                    selected = selected == code,
-                    onClick = {
-                        selected = code
-                    },
-                    label = {
-                        Text(label, fontSize = 11.sp)
-                    }
-                )
+        if (offlineDub) {
+            if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+                status = "سرویس تشخیص گفتار روی این دستگاه نصب یا فعال نیست."
+                onOfflineDubChange(false)
+                return@LaunchedEffect
             }
-        }
 
-        Text(
-            modelStatus,
-            color = OfflineMuted,
-            fontSize = 11.sp
-        )
-
-        Button(
-            enabled = !busy,
-            onClick = {
-
-                busy = true
-                modelStatus = "در حال دانلود مدل زبان…"
-
-                val model =
-                    TranslateRemoteModel.Builder(selected).build()
-
-                manager.download(
-                    model,
-                    DownloadConditions.Builder().build()
-                )
-                    .addOnSuccessListener {
-                        busy = false
-                        modelStatus =
-                            "دانلود مدل کامل شد؛ ترجمه این زبان آفلاین است."
+            val speech = SpeechRecognizer.createSpeechRecognizer(context)
+            recognizer = speech
+            speech.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    status = "در حال شنیدن صدای محیط؛ صدای تلویزیون باید از بلندگوی گوشی پخش شود."
+                }
+                override fun onBeginningOfSpeech() { status = "گفتار شناسایی شد…" }
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() { status = "گفتار دریافت شد؛ در حال پردازش…" }
+                override fun onError(error: Int) {
+                    status = when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH -> "گفتاری تشخیص داده نشد؛ دوباره اتصال را فعال کنید."
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "مجوز میکروفون لازم است."
+                        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "زبان انتخابی در موتور تشخیص گفتار پشتیبانی نمی‌شود."
+                        else -> "خطای تشخیص گفتار ($error). دوباره اتصال را فعال کنید."
                     }
-                    .addOnFailureListener {
-                        busy = false
-                        modelStatus =
-                            "دانلود ناموفق بود: ${it.localizedMessage}"
-                    }
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-
-            Icon(Icons.Default.Download, null)
-            Spacer(Modifier.width(6.dp))
-
-            Text(
-                if (busy) "در حال دانلود…" else "دانلود مدل زبان"
-            )
-        }
-
-        HorizontalDivider(
-            color = OfflineGold.copy(alpha = 0.5f)
-        )
-
-        Text(
-            "آزمایش ترجمه آفلاین به فارسی",
-            color = OfflineGold,
-            fontSize = 14.sp
-        )
-
-        OutlinedTextField(
-            value = sourceText,
-            onValueChange = {
-                sourceText = it
-            },
-            modifier = Modifier.fillMaxWidth(),
-            label = {
-                Text("متن ورودی")
-            }
-        )
-
-        Button(
-            enabled = !busy && sourceText.isNotBlank(),
-            onClick = {
-
-                busy = true
-                modelStatus = "در حال آماده‌سازی ترجمه…"
-
-                val options =
-                    TranslatorOptions.Builder()
-                        .setSourceLanguage(selected)
-                        .setTargetLanguage(TranslateLanguage.PERSIAN)
-                        .build()
-
-                val localTranslator =
-                    Translation.getClient(options)
-
-                translator?.close()
-                translator = localTranslator
-
-                localTranslator.downloadModelIfNeeded(
-                    DownloadConditions.Builder().build()
-                )
-                    .addOnSuccessListener {
-
-                        localTranslator.translate(sourceText)
-                            .addOnSuccessListener { result ->
-
-                                translatedText = result
-                                busy = false
-
-                                modelStatus =
-                                    "ترجمه با موتور روی دستگاه انجام شد."
+                    onOfflineDubChange(false)
+                }
+                override fun onResults(results: Bundle?) {
+                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull().orEmpty()
+                    if (text.isNotBlank()) translateAndSpeak(text)
+                    if (offlineDub) {
+                        try {
+                            val retry = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, selected.second.second)
+                                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
                             }
-                            .addOnFailureListener {
-
-                                busy = false
-                                modelStatus =
-                                    "خطای ترجمه: ${it.localizedMessage}"
-                            }
-                    }
-                    .addOnFailureListener {
-
-                        busy = false
-                        modelStatus =
-                            "مدل ترجمه در دسترس نیست: ${it.localizedMessage}"
-                    }
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-
-            Text("ترجمه به فارسی")
-        }
-
-        if (translatedText.isNotBlank()) {
-
-            Text(
-                translatedText,
-                color = OfflinePale,
-                fontSize = 13.sp
-            )
-
-            OutlinedButton(
-                onClick = {
-
-                    val result =
-                        tts?.setLanguage(Locale("fa"))
-                            ?: TextToSpeech.ERROR
-
-                    if (result >= TextToSpeech.LANG_AVAILABLE) {
-
-                        tts?.speak(
-                            translatedText,
-                            TextToSpeech.QUEUE_FLUSH,
-                            null,
-                            "safa-dub-preview"
-                        )
-
-                    } else {
-
-                        ttsStatus =
-                            "صدای فارسی نصب نیست؛ آن را از تنظیمات گفتار اندروید دریافت کنید."
+                            speech.startListening(retry)
+                        } catch (_: Exception) {
+                            status = "برای ادامه، دوبله آفلاین را دوباره متصل کنید."
+                            onOfflineDubChange(false)
+                        }
                     }
                 }
-            ) {
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
 
-                Icon(Icons.Default.VolumeUp, null)
-                Text("پخش صدای فارسی")
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, selected.second.second)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            }
+            try {
+                speech.startListening(intent)
+            } catch (error: Exception) {
+                status = "شروع تشخیص گفتار ناموفق بود: ${error.localizedMessage}"
+                onOfflineDubChange(false)
+            }
+        } else {
+            status = "دوبله آفلاین قطع است."
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Text("اتصال دوبله آفلاین", color = OfflineWhite, fontSize = 15.sp)
+        Text(
+            "تشخیص گفتار از میکروفون انجام می‌شود؛ برای شنیدن شبکه، صدای تلویزیون باید از بلندگوی دستگاه پخش شود. این نسخه صدای داخلی پلیر را مستقیماً ضبط نمی‌کند.",
+            color = OfflineSoft, fontSize = 11.sp
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            items(languages) { item ->
+                FilterChip(
+                    selected = selected == item,
+                    onClick = { selected = item },
+                    label = { Text(item.first, fontSize = 11.sp) }
+                )
             }
         }
-
+        Button(
+            onClick = {
+                if (offlineDub) {
+                    onOfflineDubChange(false)
+                } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    onOfflineDubChange(true)
+                } else {
+                    permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            if (offlineDub) Icon(Icons.Default.Stop, null) else Icon(Icons.Default.Mic, null)
+            Spacer(Modifier.width(7.dp))
+            Text(if (offlineDub) "قطع دوبله آفلاین" else "اتصال دوبله آفلاین")
+        }
+        Text(status, color = OfflineSoft, fontSize = 11.sp)
+        if (recognizedText.isNotBlank()) {
+            Text("متن تشخیص‌داده‌شده: $recognizedText", color = OfflineWhite, fontSize = 12.sp)
+        }
+        if (translatedText.isNotBlank()) {
+            Text("ترجمه فارسی: $translatedText", color = OfflineWhite, fontSize = 13.sp)
+            OutlinedButton(
+                onClick = {
+                    if (ttsReady) tts?.speak(translatedText, TextToSpeech.QUEUE_FLUSH, null, "safa-preview")
+                    else ttsStatus = "ابتدا صدای فارسی را نصب کنید."
+                }
+            ) {
+                Icon(Icons.Default.VolumeUp, null)
+                Text("پخش دوباره ترجمه")
+            }
+        }
+        HorizontalDivider()
+        Text("موتور گفتار فارسی", color = OfflineWhite, fontSize = 14.sp)
+        Text(ttsStatus, color = OfflineSoft, fontSize = 11.sp)
+        Button(
+            onClick = {
+                try {
+                    context.startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
+                } catch (_: Exception) {
+                    try {
+                        context.startActivity(Intent(Settings.ACTION_SETTINGS))
+                    } catch (_: Exception) {
+                        ttsStatus = "تنظیمات نصب صدای گفتار در این دستگاه در دسترس نیست."
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Default.Download, null)
+            Spacer(Modifier.width(6.dp))
+            Text("دانلود / نصب صدای فارسی")
+        }
+        OutlinedButton(
+            onClick = {
+                try {
+                    context.startActivity(Intent("com.android.settings.TTS_SETTINGS"))
+                } catch (_: Exception) {
+                    try {
+                        context.startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
+                    } catch (_: Exception) {
+                        ttsStatus = "تنظیمات موتور گفتار باز نشد."
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("تنظیمات موتور گفتار اندروید")
+        }
+        if (translating) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
         Text(
-            ttsStatus,
-            color = OfflineMuted,
-            fontSize = 11.sp
-        )
-
-        Text(
-            "این قسمت مدل ترجمه آفلاین را دانلود می‌کند. دوبله زنده کامل هنوز نیازمند اتصال موتور تشخیص گفتار به صدای پخش، ترجمه و میکس صدا است.",
-            color = OfflineGold,
-            fontSize = 11.sp
+            "مدل ترجمه پس از دانلود از ML Kit به‌صورت آفلاین قابل استفاده است. تشخیص گفتار آفلاین به پشتیبانی سرویس گفتار نصب‌شده روی گوشی وابسته است.",
+            color = OfflineSoft, fontSize = 10.sp
         )
     }
 }
