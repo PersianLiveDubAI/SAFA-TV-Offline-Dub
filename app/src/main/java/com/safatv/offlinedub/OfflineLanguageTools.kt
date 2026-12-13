@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -26,6 +27,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.common.model.RemoteModelManager
+import com.google.mlkit.nl.translate.TranslateRemoteModel
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.TranslatorOptions
@@ -86,6 +89,10 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
     var voiceStatus by remember { mutableStateOf("صدای فارسی Piper هنوز نصب نشده است.") }
     var downloadingSpeech by remember { mutableStateOf(false) }
     var downloadingVoice by remember { mutableStateOf(false) }
+    var speechProgress by remember { mutableFloatStateOf(0f) }
+    var voiceProgress by remember { mutableFloatStateOf(0f) }
+    val translationDownloaded = remember { mutableStateMapOf<String, Boolean>() }
+    val translationDownloading = remember { mutableStateMapOf<String, Boolean>() }
     var modelReady by remember { mutableStateOf(false) }
     var voiceReady by remember { mutableStateOf(false) }
     var processing by remember { mutableStateOf(false) }
@@ -99,14 +106,22 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
 
     LaunchedEffect(Unit) {
         val w = whisperFilesDir()
-        if (File(w, "tiny-encoder.int8.onnx").exists() && File(w, "tiny-decoder.int8.onnx").exists() && File(w, "tiny-tokens.txt").exists()) {
+        if (File(w, "tiny-encoder.int8.onnx").length() > 1_000_000 && File(w, "tiny-decoder.int8.onnx").length() > 50_000_000 && File(w, "tiny-tokens.txt").length() > 100_000) {
             modelReady = true
             speechStatus = "مدل چندزبانه Whisper نصب است؛ تشخیص بدون اینترنت انجام می‌شود."
-        }
+        } else { w.deleteRecursively() }
         val v = voiceFilesDir()
         if (File(v, "fa_IR-gyro-medium.onnx").exists() && File(v, "tokens.txt").exists() && File(v, "espeak-ng-data").isDirectory) {
             voiceReady = true
             voiceStatus = "صدای فارسی Gyro نصب و آماده است؛ به TTS سامسونگ وابسته نیست."
+        }
+        languages.filter { it.translateCode != TranslateLanguage.PERSIAN }.forEach { language ->
+            runCatching {
+                translationDownloaded[language.translateCode] = if (language.translateCode == TranslateLanguage.ENGLISH) true else {
+                    val model = TranslateRemoteModel.Builder(language.translateCode).build()
+                    RemoteModelManager.getInstance().isModelDownloaded(model).await()
+                }
+            }.onFailure { translationDownloaded[language.translateCode] = false }
         }
     }
 
@@ -228,7 +243,8 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
         listening = true
         status = "میکروفون فعال است؛ گفتار پس از مکث کوتاه پردازش می‌شود."
         val minBytes = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val recorder = AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBytes, SAMPLE_RATE * 2))
+        check(minBytes > 0) { "گوشی نرخ نمونه‌برداری ۱۶ کیلوهرتز را پشتیبانی نکرد؛ لطفاً نسخه سازگار با گوشی ساخته شود." }
+        val recorder = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBytes * 2, SAMPLE_RATE * 4))
         check(recorder.state == AudioRecord.STATE_INITIALIZED) { "راه‌اندازی میکروفون ناموفق بود." }
         val shortBuffer = ShortArray(4096)
         val phrase = ArrayList<Float>(SAMPLE_RATE * 8)
@@ -236,11 +252,11 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
         var speechSeen = false
         try {
             recorder.startRecording()
-            while (offlineDub) {
+            while (true) {
                 currentCoroutineContext().ensureActive()
-                val count = recorder.read(shortBuffer, 0, shortBuffer.size)
+                val count = recorder.read(shortBuffer, 0, shortBuffer.size, AudioRecord.READ_NON_BLOCKING)
                 currentCoroutineContext().ensureActive()
-                if (count <= 0) continue
+                if (count <= 0) { kotlinx.coroutines.delay(10); continue }
                 var energy = 0.0
                 for (i in 0 until count) {
                     val sample = shortBuffer[i].toFloat() / 32768.0f
@@ -248,14 +264,14 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
                     energy += sample * sample
                 }
                 val rms = kotlin.math.sqrt(energy / count).toFloat()
-                if (rms > 0.012f) {
+                if (rms > 0.006f) {
                     speechSeen = true
                     quietSamples = 0
                 } else if (speechSeen) {
                     quietSamples += count
                 }
                 val maxPhrase = SAMPLE_RATE * 9
-                if ((speechSeen && quietSamples >= SAMPLE_RATE * 7 / 10 && phrase.size >= SAMPLE_RATE) || phrase.size >= maxPhrase) {
+                if ((speechSeen && quietSamples >= SAMPLE_RATE * 9 / 10 && phrase.size >= SAMPLE_RATE) || phrase.size >= maxPhrase) {
                     currentCoroutineContext().ensureActive()
                     val audio = phrase.toFloatArray()
                     phrase.clear()
@@ -264,16 +280,27 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
                     processing = true
                     listening = false
                     status = "در حال تشخیص گفتار آفلاین…"
-                    val stream = newRecognizer.createStream()
+                    // Stop capture while translating and speaking to prevent the TTS output
+                    // from being re-captured by the microphone and creating a feedback loop.
+                    recorder.stop()
                     try {
-                        stream.acceptWaveform(audio, SAMPLE_RATE)
-                        newRecognizer.decode(stream)
-                        val text = newRecognizer.getResult(stream).text.trim()
-                        if (text.isNotBlank()) translateAndSpeak(text, language)
-                    } finally { stream.release() }
-                    processing = false
-                    listening = true
-                    status = "میکروفون دوباره فعال است."
+                        val stream = newRecognizer.createStream()
+                        try {
+                            stream.acceptWaveform(audio, SAMPLE_RATE)
+                            newRecognizer.decode(stream)
+                            val text = newRecognizer.getResult(stream).text.trim()
+                            if (text.isNotBlank()) translateAndSpeak(text, language)
+                            else status = "گفتاری تشخیص داده نشد؛ دوباره صحبت کنید."
+                        } finally { stream.release() }
+                    } catch (e: Exception) {
+                        status = "خطای پردازش گفتار: ${e.localizedMessage ?: "نامشخص"}"
+                    } finally {
+                        processing = false
+                        currentCoroutineContext().ensureActive()
+                        recorder.startRecording()
+                        listening = true
+                        status = "میکروفون دوباره فعال است."
+                    }
                 }
             }
         } finally {
@@ -283,47 +310,46 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
     }
 
     suspend fun downloadWhisper() = withContext(Dispatchers.IO) {
-        val dir = whisperFilesDir()
-        dir.mkdirs()
-        val files = listOf(
-            "tiny-encoder.int8.onnx" to "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-encoder.int8.onnx",
-            "tiny-decoder.int8.onnx" to "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-decoder.int8.onnx",
-            "tiny-tokens.txt" to "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-tokens.txt"
-        )
-        for ((name, url) in files) downloadFile(url, File(dir, name))
-        require(File(dir, "tiny-encoder.int8.onnx").length() > 1_000_000 && File(dir, "tiny-decoder.int8.onnx").length() > 10_000_000 && File(dir, "tiny-tokens.txt").length() > 100_000) {
-            "فایل‌های مدل Whisper ناقص دریافت شدند."
+        val archive = File(context.cacheDir, "sherpa-onnx-whisper-tiny.tar.bz2")
+        val staging = File(context.filesDir, "$WHISPER_DIR-staging")
+        val destination = whisperFilesDir()
+        staging.deleteRecursively(); staging.mkdirs()
+        downloadFile(
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.tar.bz2",
+            archive
+        ) { done, total -> speechProgress = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f }
+        extractTarBz2(archive, staging)
+        val encoder = staging.walkTopDown().firstOrNull { it.name == "tiny-encoder.int8.onnx" }
+            ?: error("فایل encoder در بسته Whisper پیدا نشد")
+        val modelDir = encoder.parentFile ?: error("پوشه مدل Whisper نامعتبر است")
+        require(File(modelDir, "tiny-decoder.int8.onnx").length() > 50_000_000 &&
+            File(modelDir, "tiny-tokens.txt").length() > 100_000) { "بسته Whisper ناقص است؛ دوباره دانلود کنید." }
+        destination.deleteRecursively()
+        destination.mkdirs()
+        listOf("tiny-encoder.int8.onnx", "tiny-decoder.int8.onnx", "tiny-tokens.txt").forEach { name ->
+            File(modelDir, name).copyTo(File(destination, name), overwrite = true)
         }
+        archive.delete(); staging.deleteRecursively()
     }
 
     suspend fun downloadPersianVoice() = withContext(Dispatchers.IO) {
         val destination = voiceFilesDir()
         val archive = File(context.cacheDir, "$PERSIAN_TTS_DIR.tar.bz2")
-        downloadFile("https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$PERSIAN_TTS_DIR.tar.bz2", archive)
         val staging = File(context.filesDir, "$PERSIAN_TTS_DIR-staging")
-        staging.deleteRecursively()
-        staging.mkdirs()
-        TarArchiveInputStream(BZip2CompressorInputStream(FileInputStream(archive))).use { tar ->
-            var entry = tar.nextTarEntry
-            while (entry != null) {
-                val out = File(staging, entry.name)
-                val base = staging.canonicalPath + File.separator
-                require(out.canonicalPath.startsWith(base) || out.canonicalPath == staging.canonicalPath) { "مسیر نامعتبر در بسته مدل" }
-                if (entry.isDirectory) out.mkdirs() else {
-                    out.parentFile?.mkdirs()
-                    FileOutputStream(out).use { output -> tar.copyTo(output) }
-                }
-                entry = tar.nextTarEntry
-            }
+        staging.deleteRecursively(); staging.mkdirs()
+        downloadFile("https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$PERSIAN_TTS_DIR.tar.bz2", archive) { done, total ->
+            voiceProgress = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
         }
-        val source = File(staging, PERSIAN_TTS_DIR).takeIf { it.isDirectory } ?: staging
-        require(File(source, "fa_IR-gyro-medium.onnx").exists() && File(source, "tokens.txt").exists() && File(source, "espeak-ng-data").isDirectory) {
-            "ساختار بسته صدای فارسی معتبر نیست."
+        extractTarBz2(archive, staging)
+        val model = staging.walkTopDown().firstOrNull { it.name == "fa_IR-gyro-medium.onnx" }
+            ?: error("فایل صدای Gyro در بسته دانلودشده پیدا نشد")
+        val source = model.parentFile ?: error("پوشه صدای فارسی نامعتبر است")
+        require(File(source, "tokens.txt").exists() && File(source, "espeak-ng-data").isDirectory) {
+            "بسته صدای فارسی ناقص است؛ دوباره دانلود کنید."
         }
         destination.deleteRecursively()
-        if (!source.renameTo(destination)) source.copyRecursively(destination, overwrite = true)
-        staging.deleteRecursively()
-        archive.delete()
+        source.copyRecursively(destination, overwrite = true)
+        archive.delete(); staging.deleteRecursively()
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -387,64 +413,115 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
         Text("یک مدل چندزبانه برای فارسی، انگلیسی، ترکی، عربی، فرانسوی، آلمانی، اسپانیایی، روسی و عبری. حجم دانلود حدود ۱۰۴ مگابایت است.", color = OfflineSoft, fontSize = 10.sp)
         Button(enabled = !downloadingSpeech && !modelReady, onClick = {
             scope.launch {
-                downloadingSpeech = true
-                speechStatus = "در حال دریافت مدل Whisper (حدود ۱۰۴ مگابایت)…"
-                try { downloadWhisper(); modelReady = true; speechStatus = "مدل Whisper نصب شد و آفلاین آماده است." }
-                catch (e: Exception) { speechStatus = "دانلود مدل ناموفق بود: ${e.localizedMessage ?: "خطا"}" }
+                downloadingSpeech = true; speechProgress = 0f
+                speechStatus = "در حال دریافت بسته رسمی Whisper؛ لطفاً برنامه را نبندید…"
+                try { downloadWhisper(); modelReady = true; speechProgress = 1f; speechStatus = "✓ مدل Whisper نصب شد و آفلاین آماده است." }
+                catch (e: Exception) { speechStatus = "دانلود Whisper ناموفق بود: ${e.localizedMessage ?: "خطا"}" }
                 finally { downloadingSpeech = false }
             }
         }, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text(if (downloadingSpeech) "در حال دانلود مدل…" else if (modelReady) "مدل تشخیص نصب شده" else "دانلود مدل تشخیص گفتار")
+            Icon(if (modelReady) Icons.Default.CheckCircle else Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text(if (downloadingSpeech) "در حال دانلود Whisper…" else if (modelReady) "✓ مدل تشخیص نصب شده" else "دانلود مدل تشخیص گفتار")
         }
+        if (downloadingSpeech) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         HorizontalDivider(color = OfflineGold.copy(alpha = .5f))
         Text("۲) دانلود صدای فارسی Piper", color = OfflineGold, fontSize = 14.sp)
         Text("صدای فارسی Gyro با موتور محلی Sherpa-ONNX؛ مستقل از موتور TTS گوشی. حجم بسته به نسخه مدل متغیر است.", color = OfflineSoft, fontSize = 10.sp)
         Button(enabled = !downloadingVoice && !voiceReady, onClick = {
             scope.launch {
-                downloadingVoice = true
-                voiceStatus = "در حال دریافت بسته صدای فارسی…"
-                try { downloadPersianVoice(); voiceReady = true; voiceStatus = "صدای فارسی Gyro نصب شد و آفلاین آماده است." }
+                downloadingVoice = true; voiceProgress = 0f
+                voiceStatus = "در حال دریافت بسته صدای Gyro…"
+                try { downloadPersianVoice(); voiceReady = true; voiceProgress = 1f; voiceStatus = "✓ صدای فارسی Gyro نصب شد و آفلاین آماده است." }
                 catch (e: Exception) { voiceStatus = "دانلود صدای فارسی ناموفق بود: ${e.localizedMessage ?: "خطا"}" }
                 finally { downloadingVoice = false }
             }
         }, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text(if (downloadingVoice) "در حال دانلود صدا…" else if (voiceReady) "صدای فارسی نصب شده" else "دانلود صدای دوبله فارسی")
+            Icon(if (voiceReady) Icons.Default.CheckCircle else Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text(if (downloadingVoice) "در حال دانلود صدا…" else if (voiceReady) "✓ صدای فارسی نصب شده" else "دانلود صدای دوبله فارسی")
         }
+        if (downloadingVoice) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         HorizontalDivider(color = OfflineGold.copy(alpha = .5f))
         Text("دانلود زبان‌های ترجمه به فارسی", color = OfflineGold, fontSize = 14.sp)
         Text("این بخش همان Google ML Kit فعلی پروژه است؛ مدل ترجمه برای استفادهٔ بعدی آفلاین دانلود می‌شود.", color = OfflineSoft, fontSize = 10.sp)
         languages.filter { it.translateCode != TranslateLanguage.PERSIAN }.forEach { language ->
+            val isDone = translationDownloaded[language.translateCode] == true
+            val isBusy = translationDownloading[language.translateCode] == true
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text("${language.title} ← فارسی", color = OfflineSoft, modifier = Modifier.weight(1f), fontSize = 11.sp)
-                TextButton(onClick = {
-                    scope.launch {
-                        val translator = Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(language.translateCode).setTargetLanguage(TranslateLanguage.PERSIAN).build())
-                        status = "در حال دانلود مدل ترجمه ${language.title}…"
-                        translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
-                            .addOnSuccessListener { status = "مدل ترجمه ${language.title} آمادهٔ استفادهٔ آفلاین است."; translator.close() }
-                            .addOnFailureListener { status = "دانلود مدل ترجمه ناموفق بود: ${it.localizedMessage ?: "خطا"}"; translator.close() }
-                    }
-                }) { Icon(Icons.Default.Download, null); Text("دانلود", fontSize = 10.sp) }
+                if (isDone) {
+                    Icon(Icons.Default.CheckCircle, contentDescription = "دانلود شده", tint = androidx.compose.ui.graphics.Color(0xFF42D17A))
+                    Text("دانلود شد", color = androidx.compose.ui.graphics.Color(0xFF42D17A), fontSize = 10.sp)
+                } else {
+                    TextButton(enabled = !isBusy, onClick = {
+                        scope.launch {
+                            translationDownloading[language.translateCode] = true
+                            status = "در حال دانلود مدل ترجمه ${language.title}…"
+                            val translator = Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(language.translateCode).setTargetLanguage(TranslateLanguage.PERSIAN).build())
+                            try {
+                                translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
+                                translationDownloaded[language.translateCode] = true
+                                status = "✓ مدل ترجمه ${language.title} دانلود شد و آفلاین آماده است."
+                            } catch (e: Exception) {
+                                status = "دانلود مدل ترجمه ${language.title} ناموفق بود: ${e.localizedMessage ?: "خطا"}"
+                            } finally { translator.close(); translationDownloading[language.translateCode] = false }
+                        }
+                    }) { Icon(Icons.Default.Download, null); Text(if (isBusy) "در حال دانلود" else "دانلود", fontSize = 10.sp) }
+                }
             }
+            if (isBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
     }
 }
 
-private fun downloadFile(url: String, destination: File) {
+private fun extractTarBz2(archive: File, destination: File) {
+    val root = destination.canonicalFile
+    TarArchiveInputStream(BZip2CompressorInputStream(FileInputStream(archive))).use { tar ->
+        var entry = tar.nextTarEntry
+        while (entry != null) {
+            val out = File(root, entry.name).canonicalFile
+            require(out.path.startsWith(root.path + File.separator) || out == root) { "مسیر نامعتبر در فایل فشرده" }
+            if (entry.isDirectory) out.mkdirs() else {
+                out.parentFile?.mkdirs()
+                FileOutputStream(out).use { output -> tar.copyTo(output) }
+            }
+            entry = tar.nextTarEntry
+        }
+    }
+}
+
+private fun downloadFile(url: String, destination: File, onProgress: (Long, Long) -> Unit = { _, _ -> }) {
     destination.parentFile?.mkdirs()
     val temporary = File(destination.parentFile, destination.name + ".part")
+    if (temporary.exists()) temporary.delete()
     val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-        connectTimeout = 30000
-        readTimeout = 180000
+        connectTimeout = 45000
+        readTimeout = 300000
         instanceFollowRedirects = true
-        setRequestProperty("User-Agent", "SAFA-TV-Offline-Dub/1.0")
+        requestMethod = "GET"
+        setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) SAFA-TV/1.1")
+        setRequestProperty("Accept", "application/octet-stream")
+        setRequestProperty("Accept-Encoding", "identity")
     }
     try {
         connection.connect()
-        if (connection.responseCode !in 200..299) throw IllegalStateException("HTTP ${connection.responseCode}")
-        connection.inputStream.use { input -> FileOutputStream(temporary).use { output -> input.copyTo(output) } }
+        if (connection.responseCode !in 200..299) {
+            val detail = runCatching { connection.errorStream?.bufferedReader()?.use { it.readText().take(300) } }.getOrNull()
+            throw IllegalStateException("خطای سرور ${connection.responseCode}${detail?.let { ": $it" } ?: ""}")
+        }
+        val total = connection.contentLengthLong
+        var done = 0L
+        connection.inputStream.use { input -> FileOutputStream(temporary).use { output ->
+            val buffer = ByteArray(128 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                output.write(buffer, 0, count)
+                done += count
+                onProgress(done, total)
+            }
+            output.fd.sync()
+        } }
+        if (total > 0 && done != total) throw IllegalStateException("دانلود ناقص است؛ دریافت $done از $total بایت")
         if (destination.exists()) destination.delete()
-        check(temporary.renameTo(destination)) { "ذخیره فایل مدل ناموفق بود." }
+        check(temporary.renameTo(destination)) { "ذخیره فایل دانلودشده ناموفق بود." }
     } finally {
         connection.disconnect()
         if (temporary.exists()) temporary.delete()

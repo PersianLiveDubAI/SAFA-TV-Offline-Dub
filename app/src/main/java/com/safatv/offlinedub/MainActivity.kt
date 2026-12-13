@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -85,6 +86,37 @@ private fun SafaTheme(content: @Composable () -> Unit) {
 
 @Composable
 private fun SafaTvApp() {
+    val context = LocalContext.current
+    var unlocked by remember { mutableStateOf(context.getSharedPreferences("safa_activation", android.content.Context.MODE_PRIVATE).getBoolean("unlocked", false)) }
+    if (unlocked) {
+        SafaTvMainApp()
+    } else {
+        ActivationScreen(onActivated = {
+            context.getSharedPreferences("safa_activation", android.content.Context.MODE_PRIVATE).edit().putBoolean("unlocked", true).apply()
+            unlocked = true
+        })
+    }
+}
+
+@Composable
+private fun ActivationScreen(onActivated: () -> Unit) {
+    var password by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().background(Navy).padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("فعال‌سازی صفا تی‌وی", color = Gold, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+        Text("برای ورود، رمز فعال‌سازی را وارد کنید.", color = Pale, fontSize = 14.sp)
+        Spacer(Modifier.height(14.dp))
+        OutlinedTextField(value = password, onValueChange = { password = it; error = "" }, singleLine = true,
+            label = { Text("رمز فعال‌سازی") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+        if (error.isNotBlank()) Text(error, color = Color(0xFFFF7777), fontSize = 12.sp)
+        Spacer(Modifier.height(12.dp))
+        Button(onClick = { if (password == "۱۴۰۰safatv۱۴۰۰") onActivated() else error = "رمز فعال‌سازی نادرست است." }) { Text("فعال‌سازی") }
+    }
+}
+
+@Composable
+private fun SafaTvMainApp() {
     val context = LocalContext.current
     val player = remember {
         val loadControl = DefaultLoadControl.Builder()
@@ -279,10 +311,10 @@ private fun SafaTvApp() {
                                 Spacer(Modifier.height(3.dp))
                                 OutlinedTextField(
                                     value=search, onValueChange={search=it},
-                                    modifier=Modifier.fillMaxWidth().height(48.dp),
-                                    placeholder={Text("جستجوی شبکه", fontSize=10.sp)},
+                                    modifier=Modifier.fillMaxWidth().height(40.dp),
+                                    placeholder={Text("جستجوی شبکه", fontSize=9.sp)},
                                     leadingIcon={Icon(Icons.Default.Search,null, modifier=Modifier.size(17.dp))},
-                                    singleLine=true, textStyle=MaterialTheme.typography.bodySmall,
+                                    singleLine=true, textStyle=MaterialTheme.typography.labelSmall.copy(fontSize=10.sp),
                                     colors=fieldColors()
                                 )
                                 Spacer(Modifier.height(3.dp))
