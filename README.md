@@ -1,6 +1,13 @@
-# SAFA TV Offline Dub — 0.4.1
+# SAFA TV Offline Dub — 0.4.2
 
 Android IPTV player with multilingual offline speech recognition, Persian offline speech synthesis, and on-device translation-to-Persian.
+
+## Changes in 0.4.2
+
+- Whisper and Persian Gyro voice downloads display a live percentage and determinate progress bar.
+- ML Kit translation downloads show an active progress indicator and completion state; ML Kit does not expose byte-level progress percentages through its public download API.
+- Added a custom SAFA TV satellite-dish and microphone launcher/app logo, plus a compact Telegram handle in the channel panel.
+- Reduced the channel search field height and typography slightly.
 
 ## Changes in 0.4.1
 
