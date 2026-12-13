@@ -1,17 +1,21 @@
-# SAFA TV Offline Dub — 0.3.0
+# SAFA TV Offline Dub — 0.4.0
 
-Android IPTV player with M3U management, Persian offline speech recognition, translation-to-Persian and Persian TTS playback.
+Android IPTV player with local multilingual speech recognition, Persian offline dubbing, and on-device translation-to-Persian.
 
-## Speech engines
+## Offline dubbing engines
 
-- Persian speech recognition uses the Vosk Android engine. The app downloads the official `vosk-model-small-fa-0.42` model (about 53 MB) on first request and stores it in app-private storage. After download, Persian recognition runs locally without internet.
-- Other selected input languages use the Android SpeechRecognizer service. Offline support depends on the recognition engine and language model installed by the device manufacturer/provider. Android 13+ model download is requested from the selected recognition service where supported.
-- Translation uses Google ML Kit Translate. Each selected source language is downloaded as a source-to-Persian pair; Persian is the target language in each pair and does not have a separate target-only model download.
-- Persian text-to-speech uses the installed Android TTS engine. The app checks Persian voice availability and opens the engine's install-data screen. Android does not permit an app to silently install a system TTS voice package.
+- **Speech recognition:** sherpa-onnx with the multilingual Whisper tiny model. One shared model supports Persian, English, Turkish, Arabic, French, German, Spanish, Russian, and Hebrew. The model is downloaded into app-private storage and inference runs on the device; it does not call Android `SpeechRecognizer` or Samsung's recognition service.
+- **Persian voice:** sherpa-onnx VITS using the Piper `fa_IR-gyro-medium` voice. The voice and its phonemizer data are downloaded once and run locally; it does not use Android `TextToSpeech` or Samsung's TTS engine.
+- **Translation:** the existing Google ML Kit Translate workflow is retained. Translation models are downloaded per source language to enable on-device translation after download. Hebrew is included in the source-language list.
+- The first download of speech and voice models requires an internet connection. Once downloaded, speech recognition and Persian speech generation run offline. Translation is also offline after its language-pair model has been downloaded.
+
+## Model downloads
+
+The app downloads the quantized Whisper tiny encoder/decoder and token file from the sherpa-onnx Whisper model repository. The Persian Piper voice bundle is downloaded from sherpa-onnx model releases. Model files are stored in the app's private files directory, not inside the APK.
 
 ## Dub microphone behavior
 
-While the app speaks its Persian dub, the Vosk recognizer pauses processing microphone samples so it does not transcribe its own speaker output. The recognizer remains allocated and resumes after speech playback; a temporary recognition or translation error does not switch off the dub toggle.
+The microphone is captured locally at 16 kHz. Short utterances are detected using a silence threshold and transcribed locally; the resulting text is translated to Persian with the existing ML Kit translator and spoken by the local Piper voice. The capture loop pauses while recognition/translation/synthesis is running, then resumes.
 
 ## M3U and player
 
@@ -22,10 +26,14 @@ While the app speaks its Persian dub, the Vosk recognizer pauses processing micr
 
 ## Build
 
-Open the project in Android Studio with JDK 17 and Android SDK 35, or run:
+Open the project in Android Studio with JDK 17 and Android SDK 35. The sherpa-onnx Android artifact is resolved from JitPack. The project uses the standard Gradle build:
 
 ```bash
 gradle assembleDebug
 ```
 
-The Persian Vosk model is downloaded by the app after installation, not bundled in the APK.
+A Gradle wrapper is not included in the original project archive. The first build needs internet access to resolve Gradle dependencies. The speech and voice model files are downloaded by the app after installation, not bundled in the APK.
+
+## Important testing note
+
+This source update has not been built or tested on a physical Android device in this environment. Validate the Gradle dependency resolution, model downloads, audio input/output, and real-time performance on the target phone before distributing an APK. Whisper tiny and neural Persian TTS can be CPU-intensive on entry-level phones.
