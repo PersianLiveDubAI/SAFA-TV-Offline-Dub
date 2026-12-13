@@ -213,7 +213,7 @@ private fun SafaTvApp() {
                                         status="آخرین فهرست حذف شد."
                                     } else status="فهرستی برای حذف وجود ندارد." }) { Icon(Icons.Default.Delete, "حذف آخرین فهرست", tint=Gold) }
                                 }
-                                LazyColumn(Modifier.weight(1f), verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                                LazyColumn(Modifier.weight(1f), verticalArrangement=Arrangement.spacedBy(3.dp)) {
                                     val filtered=channels.withIndex().filter { it.value.name.contains(search, true) && (selectedCategory == "همه" || it.value.category == selectedCategory) }
                                     itemsIndexed(filtered) { _, entry ->
                                         val i=entry.index; val c=entry.value
@@ -223,12 +223,12 @@ private fun SafaTvApp() {
                                                 selected=i
                                                 try { player.setMediaItem(MediaItem.fromUri(c.streamUrl)); player.prepare(); player.playWhenReady=true }
                                                 catch (_: Exception) { status="نشانی این شبکه معتبر نیست." }
-                                            }.padding(horizontal=6.dp, vertical=3.dp), verticalAlignment=Alignment.CenterVertically) {
-                                            Box(Modifier.size(34.dp).clip(CircleShape).background(Color(0xFF0A2B50)), contentAlignment=Alignment.Center) {
-                                                Icon(Icons.Default.Tv, null, tint=Gold, modifier=Modifier.size(25.dp))
+                                            }.padding(horizontal=5.dp, vertical=2.dp), verticalAlignment=Alignment.CenterVertically) {
+                                            Box(Modifier.size(26.dp).clip(CircleShape).background(Color(0xFF0A2B50)), contentAlignment=Alignment.Center) {
+                                                Icon(Icons.Default.Tv, null, tint=Gold, modifier=Modifier.size(18.dp))
                                             }
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(c.name, color=Pale, fontSize=11.sp, maxLines=1)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(c.name, color=Pale, fontSize=10.sp, maxLines=1)
                                         }
                                     }
                                 }
