@@ -1,17 +1,16 @@
-# SAFA TV Offline Dub — 0.4.3
+# SAFA TV Offline Dub — 0.4.2
 
 Android IPTV player with multilingual offline speech recognition, Persian offline speech synthesis, and on-device translation-to-Persian.
 
-## Changes in 0.4.3
+## Changes in 0.4.2
 
-- Fixed TAR.BZ2 extraction: each TAR entry is now copied by its declared size. The previous stream-wide copy could consume the rest of the archive as the first file, leaving Whisper/Piper model files corrupt or missing.
-- Fixed Persian Gyro validation: the official `tokens.txt` file is under 1 KB, so the previous 1 KB minimum incorrectly rejected the valid model after the download reached 100%.
-- Added visible download, extraction, validation, and final-install progress phases for Whisper and Gyro; 100% now means the model passed post-install validation.
-- Re-checks Whisper encoder/decoder/tokens and Gyro ONNX/tokens/eSpeak data after the final atomic install.
-- Prevents microphone activation until the Whisper and TTS engines load successfully and the selected source-to-Persian translation models are already installed.
-- Runtime translation no longer attempts a model download for every utterance; translation is performed only with the downloaded ML Kit models, so the dubbing loop can run offline.
-- Increased compact UI text, narrowed the channel search field, and enlarged its touch height.
-- Increased IPTV buffering and network timeouts for slow or unstable connections.
+- Whisper and Persian Gyro downloads now retry interrupted transfers and resume partial downloads when the server supports HTTP range requests.
+- Model installation is staged and validated before replacing the installed model; a failed install preserves the previous working model.
+- The app checks the full Whisper encoder/decoder/token files and the Piper model, tokens, and eSpeak data before enabling offline dubbing.
+- Download progress now reports separate extraction, validation, and installation phases instead of appearing stuck at 100%.
+- Translation readiness checks both the selected source-language model and the shared Persian target model.
+- Increased small interface text and made the channel search field slightly narrower.
+- Increased streaming buffers and HTTP timeouts to improve playback on slow or unstable internet connections.
 
 ## Changes in 0.4.1
 
@@ -44,3 +43,12 @@ gradle assembleDebug
 This source update has not been built with Android Gradle Plugin or tested on a physical Android phone in this environment. Validate dependency resolution, model downloads, microphone capture, translation, and audio playback on the target device before distributing an APK. Whisper Tiny and neural Persian TTS can be CPU-intensive on entry-level phones.
 
 The activation key is embedded in the app for local gating only; it is not a secure licensing system and can be extracted from a modified APK.
+
+
+## نسخه 0.4.4
+- اصلاح مدیریت دانلودهای نیمه‌تمام و پاسخ Range نامعتبر؛
+- تفکیک درصد دریافت از استخراج، اعتبارسنجی و نصب نهایی مدل‌ها؛
+- کاهش حداقل اندازه tokens صدای Gyro برای پذیرش فایل واژگان معتبر؛
+- اعتبارسنجی آرشیو BZip2 و مدل‌ها پیش از اعلام نصب موفق؛
+- افزایش خوانایی فونت‌ها، باریک‌ترشدن جستجو و پالت نارنجی-طلایی با سطوح گرادیانی؛
+- حفظ بافر و زمان انتظار بیشتر برای پخش روی اینترنت کند.
