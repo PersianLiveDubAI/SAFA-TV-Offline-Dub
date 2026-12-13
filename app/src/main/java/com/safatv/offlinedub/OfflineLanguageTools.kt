@@ -8,12 +8,12 @@ import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -39,87 +39,110 @@ import com.google.mlkit.nl.translate.TranslatorOptions
 import java.util.Locale
 
 private val OfflineWhite = androidx.compose.ui.graphics.Color.White
-private val OfflineSoft = androidx.compose.ui.graphics.Color(0xFFEAF4FF)
+private val OfflineSoft = androidx.compose.ui.graphics.Color(0xFFD8F8FA)
+
+private data class SpeechLanguage(val title: String, val translateCode: String, val tag: String)
 
 @Composable
-fun OfflineLanguageTools(
-    offlineDub: Boolean,
-    onOfflineDubChange: (Boolean) -> Unit
-) {
+fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> Unit) {
     val context = LocalContext.current
     val audioManager = remember { context.getSystemService(AudioManager::class.java) }
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val handler = remember { Handler(Looper.getMainLooper()) }
     val languages = remember {
         listOf(
-            "انگلیسی" to (TranslateLanguage.ENGLISH to "en-US"),
-            "عربی" to (TranslateLanguage.ARABIC to "ar-SA"),
-            "ترکی" to (TranslateLanguage.TURKISH to "tr-TR"),
-            "روسی" to (TranslateLanguage.RUSSIAN to "ru-RU"),
-            "آلمانی" to (TranslateLanguage.GERMAN to "de-DE"),
-            "فرانسوی" to (TranslateLanguage.FRENCH to "fr-FR"),
-            "اسپانیایی" to (TranslateLanguage.SPANISH to "es-ES"),
-            "فارسی (بدون ترجمه)" to (TranslateLanguage.PERSIAN to "fa-IR")
+            SpeechLanguage("فارسی", TranslateLanguage.PERSIAN, "fa-IR"),
+            SpeechLanguage("انگلیسی", TranslateLanguage.ENGLISH, "en-US"),
+            SpeechLanguage("عربی", TranslateLanguage.ARABIC, "ar-SA"),
+            SpeechLanguage("ترکی", TranslateLanguage.TURKISH, "tr-TR"),
+            SpeechLanguage("روسی", TranslateLanguage.RUSSIAN, "ru-RU"),
+            SpeechLanguage("آلمانی", TranslateLanguage.GERMAN, "de-DE"),
+            SpeechLanguage("فرانسوی", TranslateLanguage.FRENCH, "fr-FR"),
+            SpeechLanguage("اسپانیایی", TranslateLanguage.SPANISH, "es-ES")
         )
     }
-    var selected by remember { mutableStateOf(languages.first()) }
+    var selected by remember { mutableStateOf(languages[1]) }
     var recognizedText by remember { mutableStateOf("") }
     var translatedText by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf("برای شروع، زبان صدای شبکه را انتخاب کنید.") }
+    var status by remember { mutableStateOf("زبان صدای شبکه را انتخاب کنید.") }
+    var ttsStatus by remember { mutableStateOf("در حال بررسی صدای فارسی…") }
     var translating by remember { mutableStateOf(false) }
-    var ttsStatus by remember { mutableStateOf("در حال بررسی موتور گفتار فارسی…") }
-    var tts by remember { mutableStateOf<TextToSpeech?>(null) }
     var ttsReady by remember { mutableStateOf(false) }
+    var tts by remember { mutableStateOf<TextToSpeech?>(null) }
     var recognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    var isSpeaking by remember { mutableStateOf(false) }
+    var processing by remember { mutableStateOf(false) }
+    var listening by remember { mutableStateOf(false) }
+    val latestOfflineDub by rememberUpdatedState(offlineDub)
+    val latestSelected by rememberUpdatedState(selected)
+
+    fun openSpeechSettings() {
+        val candidates = listOf(
+            Intent("android.settings.VOICE_INPUT_SETTINGS"),
+            Intent("com.google.android.voicesettings"),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        for (intent in candidates) {
+            try { context.startActivity(intent); return } catch (_: Exception) { }
+        }
+        status = "تنظیمات موتور گفتار در این گوشی باز نشد."
+    }
 
     fun openTtsInstall() {
-        val intents = listOf(
+        val candidates = listOf(
             Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA),
             Intent("com.android.settings.TTS_SETTINGS"),
             Intent(Settings.ACTION_SETTINGS)
         )
-        for (intent in intents) {
+        for (intent in candidates) {
             try { context.startActivity(intent); return } catch (_: Exception) { }
         }
-        ttsStatus = "صفحه دانلود صدای فارسی در این دستگاه در دسترس نیست."
+        ttsStatus = "صفحه نصب صدای فارسی در گوشی در دسترس نیست."
     }
 
     DisposableEffect(context) {
         val engine = TextToSpeech(context) { result ->
             if (result == TextToSpeech.SUCCESS) {
-                val current = tts
-                val langResult = current?.setLanguage(Locale("fa", "IR")) ?: TextToSpeech.LANG_MISSING_DATA
-                ttsReady = langResult >= TextToSpeech.LANG_AVAILABLE
-                ttsStatus = if (ttsReady) "صدای فارسی آماده است." else "صدای فارسی روی موتور فعلی نصب نیست؛ دانلود زبان فارسی را بزنید."
-                try {
-                    current?.setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
-                } catch (_: Exception) { }
+                val languageResult = engineLanguageStatus(tts, Locale("fa", "IR"))
+                ttsReady = languageResult >= TextToSpeech.LANG_AVAILABLE
+                ttsStatus = if (ttsReady) "صدای فارسی آماده پخش است." else
+                    "صدای فارسی روی موتور فعلی نصب نیست؛ از بخش نصب داده‌های گفتار گوشی اقدام کنید."
             } else {
                 ttsReady = false
-                ttsStatus = "موتور گفتار دستگاه راه‌اندازی نشد."
+                ttsStatus = "موتور تبدیل متن به گفتار راه‌اندازی نشد."
             }
         }
         tts = engine
+        try {
+            engine.setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+        } catch (_: Exception) { }
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) { }
+            override fun onStart(utteranceId: String?) { handler.post { isSpeaking = true } }
             override fun onDone(utteranceId: String?) {
-                if (recognizer != null) mainHandler.postDelayed({
-                    if (recognizer != null) startRecognizerListening(recognizer, selected.second.second)
-                }, 450)
+                handler.post {
+                    isSpeaking = false
+                    processing = false
+                    if (latestOfflineDub) scheduleListen()
+                }
             }
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                if (recognizer != null) mainHandler.postDelayed({
-                    if (recognizer != null) startRecognizerListening(recognizer, selected.second.second)
-                }, 700)
+                handler.post {
+                    isSpeaking = false
+                    processing = false
+                    status = "پخش صدای دوبله با خطا روبه‌رو شد."
+                    if (latestOfflineDub) scheduleListen()
+                }
+            }
+            fun scheduleListen() {
+                handler.postDelayed({
+                    if (latestOfflineDub && !processing && !isSpeaking) startRecognizerListening(recognizer, latestSelected.tag)
+                }, 500)
             }
         })
         onDispose {
-            mainHandler.removeCallbacksAndMessages(null)
+            handler.removeCallbacksAndMessages(null)
             recognizer?.cancel()
             recognizer?.destroy()
             recognizer = null
@@ -129,53 +152,57 @@ fun OfflineLanguageTools(
         }
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            onOfflineDubChange(true)
-            status = "مجوز میکروفون داده شد؛ در حال اتصال دوبله آفلاین…"
-        } else {
-            status = "برای تشخیص گفتار، اجازه دسترسی به میکروفون لازم است."
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) onOfflineDubChange(true)
+        else {
+            status = "برای تشخیص صدای شبکه، مجوز میکروفون لازم است."
             onOfflineDubChange(false)
         }
     }
 
-    fun speakPersian(text: String) {
-        if (!ttsReady) {
-            ttsStatus = "صدای فارسی نصب نیست؛ ابتدا دانلود صدای فارسی را انجام دهید."
-            if (recognizer != null) mainHandler.postDelayed({
-                if (recognizer != null) startRecognizerListening(recognizer, selected.second.second)
-            }, 900)
+    fun speak(text: String) {
+        if (!ttsReady || tts == null) {
+            ttsStatus = "صدای فارسی نصب یا پشتیبانی نشده است."
             openTtsInstall()
+            processing = false
             return
         }
         try {
-            // Keep playback on the phone's media loudspeaker, not the earpiece.
             audioManager.mode = AudioManager.MODE_NORMAL
             @Suppress("DEPRECATION")
-            run { audioManager.isSpeakerphoneOn = true }
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "safa-offline-dub")
+            audioManager.isSpeakerphoneOn = true
+            val result = tts?.setLanguage(Locale("fa", "IR")) ?: TextToSpeech.ERROR
+            if (result < TextToSpeech.LANG_AVAILABLE) {
+                ttsReady = false
+                ttsStatus = "موتور گفتار فعلی صدای فارسی ندارد."
+                processing = false
+                openTtsInstall()
+                return
+            }
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "safa-dub-${System.currentTimeMillis()}")
         } catch (e: Exception) {
-            ttsStatus = "پخش صدای فارسی ناموفق بود: ${e.localizedMessage ?: "خطای صوتی"}"
+            processing = false
+            status = "خطا در پخش دوبله: ${e.localizedMessage ?: "نامشخص"}"
         }
     }
 
     fun translateAndSpeak(text: String) {
-        if (text.isBlank()) return
+        if (text.isBlank()) {
+            processing = false
+            return
+        }
         recognizedText = text
-        if (selected.second.first == TranslateLanguage.PERSIAN) {
+        if (selected.translateCode == TranslateLanguage.PERSIAN) {
             translatedText = text
-            translating = false
-            status = "گفتار فارسی شناسایی شد؛ بدون ترجمه پخش می‌شود."
-            speakPersian(text)
+            status = "صدای فارسی تشخیص داده شد؛ ترجمه لازم نیست."
+            speak(text)
             return
         }
         translating = true
-        status = "در حال ترجمه گفتار به فارسی…"
+        status = "در حال ترجمه به فارسی…"
         val translator: Translator = Translation.getClient(
             TranslatorOptions.Builder()
-                .setSourceLanguage(selected.second.first)
+                .setSourceLanguage(selected.translateCode)
                 .setTargetLanguage(TranslateLanguage.PERSIAN)
                 .build()
         )
@@ -185,153 +212,161 @@ fun OfflineLanguageTools(
                     .addOnSuccessListener { result ->
                         translatedText = result
                         translating = false
-                        status = "ترجمه انجام شد؛ صدای فارسی در حال پخش است."
-                        speakPersian(result)
+                        status = "ترجمه انجام شد؛ صدای فارسی پخش می‌شود."
                         translator.close()
+                        speak(result)
                     }
                     .addOnFailureListener { error ->
-                        translating = false
-                        status = "خطای ترجمه: ${error.localizedMessage ?: "نامشخص"}"
-                        if (offlineDub && recognizer != null) startRecognizerListening(recognizer, selected.second.second)
                         translator.close()
+                        translating = false
+                        processing = false
+                        status = "ترجمه انجام نشد: ${error.localizedMessage ?: "خطای نامشخص"}"
+                        if (offlineDub) handler.postDelayed({ startRecognizerListening(recognizer, selected.tag) }, 900)
                     }
             }
             .addOnFailureListener { error ->
-                translating = false
-                status = "دانلود مدل ترجمه فارسی ناموفق: ${error.localizedMessage ?: "اتصال اینترنت را بررسی کنید"}"
-                if (offlineDub && recognizer != null) startRecognizerListening(recognizer, selected.second.second)
                 translator.close()
+                translating = false
+                processing = false
+                status = "دانلود مدل ترجمه ناموفق بود؛ ابتدا اینترنت را بررسی کنید: ${error.localizedMessage ?: ""}"
+                if (offlineDub) handler.postDelayed({ startRecognizerListening(recognizer, selected.tag) }, 1200)
             }
     }
 
     LaunchedEffect(offlineDub, selected) {
+        handler.removeCallbacksAndMessages(null)
+        listening = false
+        processing = false
+        isSpeaking = false
         recognizer?.cancel()
         recognizer?.destroy()
         recognizer = null
         if (!offlineDub) {
-            status = "دوبله آفلاین قطع است."
+            status = "دوبله آفلاین خاموش است."
             return@LaunchedEffect
         }
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            status = "مجوز میکروفون لازم است."
+            status = "مجوز میکروفون داده نشده است."
             onOfflineDubChange(false)
             return@LaunchedEffect
         }
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            status = "سرویس تشخیص گفتار روی این دستگاه نصب یا فعال نیست."
+            status = "هیچ سرویس تشخیص گفتاری روی گوشی فعال نیست."
             onOfflineDubChange(false)
             return@LaunchedEffect
         }
         try {
             val speech = SpeechRecognizer.createSpeechRecognizer(context)
             recognizer = speech
-            fun listenAgain(delayMs: Long = 650) {
-                if (!offlineDub) return
-                mainHandler.postDelayed({
-                    if (offlineDub && recognizer === speech) startRecognizerListening(speech, selected.second.second)
-                }, delayMs)
-            }
             speech.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) { status = "میکروفون متصل است؛ در حال شنیدن صدای شبکه…" }
-                override fun onBeginningOfSpeech() { status = "گفتار شناسایی شد…" }
-                override fun onRmsChanged(rmsdB: Float) { }
-                override fun onBufferReceived(buffer: ByteArray?) { }
-                override fun onEndOfSpeech() { status = "گفتار دریافت شد؛ در حال پردازش…" }
+                override fun onReadyForSpeech(params: Bundle?) {
+                    listening = true
+                    status = "میکروفون فعال است؛ صدای شبکه را می‌شنوم."
+                }
+                override fun onBeginningOfSpeech() { status = "گفتار دریافت شد…" }
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() { listening = false; status = "در حال پردازش گفتار…" }
                 override fun onError(error: Int) {
+                    listening = false
+                    if (!offlineDub) return
                     status = when (error) {
-                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "گفتاری دریافت نشد؛ میکروفون دوباره گوش می‌دهد."
-                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "موتور گفتار مشغول است؛ اتصال دوباره تلاش می‌شود."
+                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "صدایی تشخیص داده نشد؛ دوباره گوش می‌دهم."
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "موتور گفتار مشغول است؛ اتصال دوباره انجام می‌شود."
                         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "مجوز میکروفون لازم است."
-                        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "زبان انتخابی در موتور گفتار گوشی موجود نیست."
-                        else -> "ارتباط موتور گفتار موقتاً قطع شد ($error)؛ تلاش مجدد…"
+                        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "این زبان در موتور تشخیص گفتار گوشی نصب نیست."
+                        else -> "خطای موقت تشخیص گفتار ($error)؛ تلاش دوباره…"
                     }
                     if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) onOfflineDubChange(false)
-                    else listenAgain(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1300 else 900)
+                    else if (!processing && !isSpeaking) handler.postDelayed({
+                        if (offlineDub && !processing && !isSpeaking) startRecognizerListening(speech, selected.tag)
+                    }, if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1400 else 800)
                 }
                 override fun onResults(results: Bundle?) {
-                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                    if (text.isNotBlank()) translateAndSpeak(text) else listenAgain()
+                    listening = false
+                    if (processing || isSpeaking) return
+                    val phrase = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                    if (phrase.isBlank()) {
+                        handler.postDelayed({ if (offlineDub && !processing && !isSpeaking) startRecognizerListening(speech, selected.tag) }, 500)
+                    } else {
+                        processing = true
+                        translateAndSpeak(phrase)
+                    }
                 }
-                override fun onPartialResults(partialResults: Bundle?) { }
-                override fun onEvent(eventType: Int, params: Bundle?) { }
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
             })
-            startRecognizerListening(speech, selected.second.second)
+            startRecognizerListening(speech, selected.tag)
         } catch (e: Exception) {
-            status = "شروع تشخیص گفتار ناموفق بود: ${e.localizedMessage ?: "خطای موتور گفتار"}"
+            status = "راه‌اندازی تشخیص گفتار ناموفق بود: ${e.localizedMessage ?: "نامشخص"}"
             onOfflineDubChange(false)
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("اتصال دوبله آفلاین", color = OfflineWhite, fontSize = 15.sp)
-        Text(
-            "میکروفون پس از مکث یا خطای موقت خودکار دوباره متصل می‌شود. برای دوبله، صدای شبکه باید از بلندگوی گوشی شنیده شود؛ برنامه صدای داخلی جریان IPTV را مستقیماً دریافت نمی‌کند.",
-            color = OfflineSoft, fontSize = 11.sp
-        )
+        Text("زبان ورودی، زبان صدای شبکه است. خروجی ترجمه همیشه فارسی است. هنگام پخش صدای دوبله، میکروفون موقتاً متوقف می‌شود تا صدای خودش را دوباره تشخیص ندهد.",
+            color = OfflineSoft, fontSize = 10.sp)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             items(languages) { item ->
-                FilterChip(selected = selected == item, onClick = { selected = item }, label = { Text(item.first, fontSize = 11.sp) })
+                FilterChip(selected = selected == item, onClick = { selected = item },
+                    label = { Text(item.title, fontSize = 11.sp) })
             }
         }
-        Button(
-            onClick = {
-                if (offlineDub) onOfflineDubChange(false)
-                else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) onOfflineDubChange(true)
-                else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            }, modifier = Modifier.fillMaxWidth()
-        ) {
+        Button(onClick = {
+            if (offlineDub) onOfflineDubChange(false)
+            else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+                onOfflineDubChange(true)
+            else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }, modifier = Modifier.fillMaxWidth()) {
             if (offlineDub) Icon(Icons.Default.Stop, null) else Icon(Icons.Default.Mic, null)
             Spacer(Modifier.width(7.dp))
             Text(if (offlineDub) "قطع دوبله آفلاین" else "اتصال دوبله آفلاین")
         }
         Text(status, color = OfflineSoft, fontSize = 11.sp)
-        if (recognizedText.isNotBlank()) Text("متن تشخیص‌داده‌شده: $recognizedText", color = OfflineWhite, fontSize = 12.sp)
+        if (recognizedText.isNotBlank()) Text("متن تشخیص‌داده‌شده: $recognizedText", color = OfflineWhite, fontSize = 11.sp)
         if (translatedText.isNotBlank()) {
-            Text("خروجی فارسی: $translatedText", color = OfflineWhite, fontSize = 13.sp)
-            OutlinedButton(onClick = { speakPersian(translatedText) }) {
-                Icon(Icons.Default.VolumeUp, null)
-                Text("پخش دوباره از بلندگوی گوشی")
+            Text("خروجی فارسی: $translatedText", color = OfflineWhite, fontSize = 12.sp)
+            OutlinedButton(onClick = { speak(translatedText) }) {
+                Icon(Icons.Default.VolumeUp, null); Text("پخش دوباره صدای فارسی")
             }
         }
         HorizontalDivider()
-        Text("دانلود زبان فارسی برای ترجمه آفلاین", color = OfflineWhite, fontSize = 14.sp)
-        Text("بسته ترجمه فارسی ML Kit با انتخاب زبان ورودی دانلود می‌شود و پس از دانلود بدون اینترنت کار می‌کند.", color = OfflineSoft, fontSize = 10.sp)
-        Button(onClick = {
-            if (selected.second.first == TranslateLanguage.PERSIAN) {
-                status = "زبان ورودی و خروجی هر دو فارسی هستند؛ بسته ترجمه لازم نیست."
+        Text("دانلود مدل ترجمه به فارسی", color = OfflineWhite, fontSize = 14.sp)
+        Text("مدل ترجمه برای زبان انتخابی به فارسی دریافت می‌شود. برای هر زبان ورودی، مدل جداگانه لازم است.",
+            color = OfflineSoft, fontSize = 10.sp)
+        Button(enabled = !translating, onClick = {
+            if (selected.translateCode == TranslateLanguage.PERSIAN) {
+                status = "زبان ورودی فارسی است؛ برای آن ترجمه‌ای به فارسی انجام نمی‌شود."
             } else {
                 translating = true
-                status = "در حال دانلود بسته ترجمه ${selected.first} به فارسی…"
-                val modelDownloader = Translation.getClient(
-                    TranslatorOptions.Builder().setSourceLanguage(selected.second.first).setTargetLanguage(TranslateLanguage.PERSIAN).build()
-                )
-                modelDownloader.downloadModelIfNeeded(DownloadConditions.Builder().build())
-                    .addOnSuccessListener { translating = false; status = "بسته ترجمه ${selected.first} به فارسی دانلود شد."; modelDownloader.close() }
-                    .addOnFailureListener { e -> translating = false; status = "دانلود بسته فارسی ناموفق: ${e.localizedMessage ?: "خطای شبکه"}"; modelDownloader.close() }
+                status = "در حال دریافت مدل ${selected.title} به فارسی…"
+                val downloader = Translation.getClient(TranslatorOptions.Builder()
+                    .setSourceLanguage(selected.translateCode)
+                    .setTargetLanguage(TranslateLanguage.PERSIAN).build())
+                downloader.downloadModelIfNeeded(DownloadConditions.Builder().build())
+                    .addOnSuccessListener { translating = false; status = "مدل ترجمه ${selected.title} به فارسی آماده شد."; downloader.close() }
+                    .addOnFailureListener { e -> translating = false; status = "دریافت مدل ناموفق بود: ${e.localizedMessage ?: ""}"; downloader.close() }
             }
-        }, modifier = Modifier.fillMaxWidth(), enabled = !translating) {
-            Icon(Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text("دانلود بسته ترجمه به فارسی")
+        }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text("دریافت مدل ترجمه فارسی")
         }
         HorizontalDivider()
-        Text("موتور گفتار و صدای خروجی فارسی", color = OfflineWhite, fontSize = 14.sp)
-        Text(ttsStatus, color = OfflineSoft, fontSize = 11.sp)
+        Text("دانلود زبان فارسی موتور گفتار", color = OfflineWhite, fontSize = 14.sp)
+        Text(ttsStatus, color = OfflineSoft, fontSize = 10.sp)
         Button(onClick = { openTtsInstall() }, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text("دانلود / نصب صدای فارسی")
+            Icon(Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text("بازکردن دانلود صدای فارسی")
         }
-        OutlinedButton(onClick = {
-            try { context.startActivity(Intent("com.android.settings.TTS_SETTINGS")) }
-            catch (_: Exception) { openTtsInstall() }
-        }, modifier = Modifier.fillMaxWidth()) { Text("تنظیمات موتور گفتار و زبان‌های خروجی") }
-        OutlinedButton(onClick = {
-            try { context.startActivity(Intent("android.speech.action.RECOGNIZER_SETTINGS")) }
-            catch (_: Exception) {
-                try { context.startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Exception) { status = "تنظیمات تشخیص گفتار باز نشد." }
-            }
-        }, modifier = Modifier.fillMaxWidth()) { Text("تنظیمات موتور تشخیص گفتار / زبان فارسی") }
-        if (translating) LinearProgressIndicator(Modifier.fillMaxWidth())
-        Text("وجود زبان فارسی در تشخیص گفتار و صدای TTS به موتور نصب‌شده روی گوشی وابسته است؛ این برنامه صفحه دانلود زبان موتور دستگاه را باز می‌کند، اما نمی‌تواند زبانی را که سازنده موتور ارائه نکرده ایجاد کند.", color = OfflineSoft, fontSize = 10.sp)
+        OutlinedButton(onClick = { openSpeechSettings() }, modifier = Modifier.fillMaxWidth()) {
+            Text("تنظیمات موتور تشخیص گفتار و زبان‌ها")
+        }
+        Text("توجه: اندروید اجازه نمی‌دهد برنامه بسته تشخیص گفتار فارسی را از ML Kit دانلود کند؛ ML Kit فقط ترجمه متن را انجام می‌دهد. فهرست زبان‌های قابل دانلود تشخیص گفتار و صدای فارسی را موتور Google یا موتور نصب‌شده روی گوشی تعیین می‌کند.",
+            color = OfflineSoft, fontSize = 10.sp)
     }
 }
+
+private fun engineLanguageStatus(engine: TextToSpeech?, locale: Locale): Int =
+    engine?.isLanguageAvailable(locale) ?: TextToSpeech.LANG_MISSING_DATA
 
 private fun startRecognizerListening(recognizer: SpeechRecognizer?, languageTag: String) {
     if (recognizer == null) return
@@ -345,5 +380,5 @@ private fun startRecognizerListening(recognizer: SpeechRecognizer?, languageTag:
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
         recognizer.startListening(intent)
-    } catch (_: Exception) { }
+    } catch (_: Exception) {}
 }

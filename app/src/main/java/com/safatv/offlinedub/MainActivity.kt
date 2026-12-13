@@ -1,10 +1,12 @@
 package com.safatv.offlinedub
 
+import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -47,12 +49,12 @@ import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 
-private val Navy = Color(0xFF071A35)
-private val Blue = Color(0xFF123D70)
-private val Glass = Color(0xB94C9FD0)
-private val Gold = Color.White
-private val Pale = Color(0xFFEAF4FF)
-private val Muted = Color(0xFFB8CBE0)
+private val Navy = Color(0xFF031B2B)
+private val Blue = Color(0xFF07516A)
+private val Glass = Color(0xB91C8298)
+private val Gold = Color(0xFF8AF7F0)
+private val Pale = Color(0xFFE4FFFF)
+private val Muted = Color(0xFF9DDDE2)
 
 data class TvChannel(val name: String, val streamUrl: String, val logoUrl: String? = null, val source: String = "", val category: String = "همه")
 
@@ -60,15 +62,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-        window.statusBarColor = android.graphics.Color.rgb(7, 26, 53)
-        window.navigationBarColor = android.graphics.Color.rgb(7, 26, 53)
+        window.statusBarColor = android.graphics.Color.rgb(3, 27, 43)
+        window.navigationBarColor = android.graphics.Color.rgb(3, 27, 43)
         setContent { SafaTheme { SafaTvApp() } }
     }
 }
 
 @Composable
 private fun SafaTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = darkColorScheme(primary = Gold, secondary = Color(0xFF69B8FF),
+    MaterialTheme(colorScheme = darkColorScheme(primary = Gold, secondary = Color(0xFF36E0D0),
         background = Navy, surface = Blue, onPrimary = Navy, onBackground = Pale, onSurface = Pale), content = content)
 }
 
@@ -97,6 +99,20 @@ private fun SafaTvApp() {
     var dubVolume by remember { mutableFloatStateOf(1f) }
     var categories by remember { mutableStateOf(listOf("ایران", "اروپا", "ترکیه")) }
     var selectedCategory by remember { mutableStateOf("همه") }
+
+    LaunchedEffect(full) {
+        val decor = (context as? Activity)?.window?.decorView ?: return@LaunchedEffect
+        @Suppress("DEPRECATION")
+        decor.systemUiVisibility = if (full) (
+            android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
+            android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+            android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+            android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+            android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+            android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        ) else android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+    }
+    BackHandler(enabled = full) { full = false }
 
     fun addChannels(items: List<TvChannel>, source: String) {
         channels = channels + items.map { it.copy(source = source, category = selectedCategory) }
@@ -159,7 +175,7 @@ private fun SafaTvApp() {
     }
 
     CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl) {
-        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF8DDBFF), Color(0xFF43A9E0), Color(0xFFC5F0FF))))
+        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF031B2B), Color(0xFF07516A), Color(0xFF12A6B5), Color(0xFF36E0D0), Color(0xFF06384F))))
             .drawBehind {
                 val goldPath = Path().apply {
                     moveTo(size.width * .04f, size.height * .18f)
@@ -168,30 +184,22 @@ private fun SafaTvApp() {
                     cubicTo(size.width * .58f, size.height * .76f, size.width * .76f, size.height * 1.08f, size.width * .96f, size.height * .82f)
                 }
                 drawPath(goldPath, Gold.copy(alpha=.55f), style=Stroke(width=2.dp.toPx()))
-            }.padding(8.dp)) {
+            }.padding(if (full) 0.dp else 6.dp)) {
             Column(Modifier.fillMaxSize()) {
                 if (!tab) {
                     if (full) {
-                        Box(Modifier.fillMaxSize().clip(RoundedCornerShape(18.dp)).background(Color.Black)) {
+                        Box(Modifier.fillMaxSize().background(Color.Black)) {
                             PlayerSurface(player, Modifier.fillMaxSize())
-                            FilledTonalButton(onClick={full=false}, modifier=Modifier.align(Alignment.TopStart).padding(10.dp)) {
-                                Icon(Icons.Default.ArrowBack, null); Text("بازگشت به برنامه")
+                            FilledTonalButton(onClick={full=false}, modifier=Modifier.align(Alignment.TopStart).padding(10.dp),
+                                contentPadding=PaddingValues(10.dp)) {
+                                Icon(Icons.Default.Close, "بازگشت به فهرست")
                             }
                         }
                     } else {
                         CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
                         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-                            Column(Modifier.weight(0.43f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
+                            Column(Modifier.weight(0.29f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
                                 .background(Glass).border(1.dp, Gold.copy(alpha=.4f), RoundedCornerShape(18.dp)).padding(6.dp)) {
-                                OutlinedTextField(
-                                    value=search, onValueChange={search=it},
-                                    modifier=Modifier.fillMaxWidth().height(48.dp),
-                                    placeholder={Text("جستجوی شبکه", fontSize=10.sp)},
-                                    leadingIcon={Icon(Icons.Default.Search,null, modifier=Modifier.size(17.dp))},
-                                    singleLine=true, textStyle=MaterialTheme.typography.bodySmall,
-                                    colors=fieldColors()
-                                )
-                                Spacer(Modifier.height(3.dp))
                                 Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
                                         Text("SAFA", color=Color.White, fontSize=16.sp, fontWeight=FontWeight.ExtraBold, letterSpacing=2.sp)
@@ -204,6 +212,15 @@ private fun SafaTvApp() {
                                         Text("اتصال", color=Color.White, fontSize=10.sp)
                                     }
                                 }
+                                Spacer(Modifier.height(3.dp))
+                                OutlinedTextField(
+                                    value=search, onValueChange={search=it},
+                                    modifier=Modifier.fillMaxWidth().height(48.dp),
+                                    placeholder={Text("جستجوی شبکه", fontSize=10.sp)},
+                                    leadingIcon={Icon(Icons.Default.Search,null, modifier=Modifier.size(17.dp))},
+                                    singleLine=true, textStyle=MaterialTheme.typography.bodySmall,
+                                    colors=fieldColors()
+                                )
                                 Spacer(Modifier.height(3.dp))
                                 Row(verticalAlignment=Alignment.CenterVertically) {
                                     Text("شبکه‌ها (${channels.size})", color=Gold, fontWeight=FontWeight.Bold, modifier=Modifier.weight(1f))
@@ -223,20 +240,20 @@ private fun SafaTvApp() {
                                                 selected=i
                                                 try { player.setMediaItem(MediaItem.fromUri(c.streamUrl)); player.prepare(); player.playWhenReady=true }
                                                 catch (_: Exception) { status="نشانی این شبکه معتبر نیست." }
-                                            }.padding(horizontal=5.dp, vertical=2.dp), verticalAlignment=Alignment.CenterVertically) {
-                                            Box(Modifier.size(26.dp).clip(CircleShape).background(Color(0xFF0A2B50)), contentAlignment=Alignment.Center) {
-                                                Icon(Icons.Default.Tv, null, tint=Gold, modifier=Modifier.size(18.dp))
+                                            }.padding(horizontal=3.dp, vertical=1.dp), verticalAlignment=Alignment.CenterVertically) {
+                                            Box(Modifier.size(21.dp).clip(CircleShape).background(Color(0xFF0A2B50)), contentAlignment=Alignment.Center) {
+                                                Icon(Icons.Default.Tv, null, tint=Gold, modifier=Modifier.size(14.dp))
                                             }
                                             Spacer(Modifier.width(6.dp))
-                                            Text(c.name, color=Pale, fontSize=10.sp, maxLines=1)
+                                            Text(c.name, color=Pale, fontSize=9.sp, maxLines=1)
                                         }
                                     }
                                 }
                                 Text(status, color=Muted, fontSize=9.sp, maxLines=2)
                             }
-                            Column(Modifier.weight(0.57f).fillMaxHeight(), verticalArrangement=Arrangement.spacedBy(7.dp)) {
+                            Column(Modifier.weight(0.71f).fillMaxHeight(), verticalArrangement=Arrangement.spacedBy(7.dp)) {
                                 Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                                    .border(1.dp, Gold.copy(alpha=.5f), RoundedCornerShape(18.dp)).background(Color.Black)) {
+                                    .border(1.5.dp, Brush.linearGradient(listOf(Color(0xFFB8FFFF), Color(0xFF11B9C8), Color(0xFF08718C))), RoundedCornerShape(18.dp)).background(Color.Black)) {
                                     PlayerSurface(player, Modifier.fillMaxSize())
                                     Text(channels.getOrNull(selected)?.name ?: "پنجره پخش", Modifier.align(Alignment.TopStart).padding(10.dp),
                                         color=Gold, fontWeight=FontWeight.Bold)
@@ -292,7 +309,7 @@ private fun SafaTvApp() {
 ) {
     var newCategory by remember { mutableStateOf("") }
     var language by remember { mutableStateOf("فارسی") }
-    Column(Modifier.fillMaxSize().clip(RoundedCornerShape(20.dp)).background(Color(0xCC167CB8))
+    Column(Modifier.fillMaxSize().clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Color(0xEE07516A), Color(0xDD087F91), Color(0xEE031B2B))))
         .border(1.dp, Gold.copy(alpha=.75f), RoundedCornerShape(20.dp)).padding(12.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically) {
             Text("ابزارها و تنظیمات", color=Color.White, fontSize=19.sp, fontWeight=FontWeight.Bold, modifier=Modifier.weight(1f))
