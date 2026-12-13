@@ -1,6 +1,15 @@
-# SAFA TV Offline Dub — 0.4.2
+# SAFA TV Offline Dub — 0.4.3
 
 Android IPTV player with multilingual offline speech recognition, Persian offline speech synthesis, and on-device translation-to-Persian.
+
+## Changes in 0.4.3
+
+- Fixed tar extraction to copy exactly each archive entry (the previous unbounded copy could consume the rest of the archive into the first file, leaving model files missing).
+- Whisper and Persian Gyro progress no longer reaches 100% when only the archive download is complete. Extraction, file validation, final installation, and post-install verification have separate progress phases; 100% is shown only after installation succeeds.
+- Whisper and Gyro model files are checked both before engine initialization and after installation. A failed engine initialization releases the already-created recognizer.
+- Offline dubbing now checks that the selected source-language and Persian ML Kit translation models are already installed before activating the microphone. Translation during dubbing no longer attempts a network model download.
+- Increased app text sizes slightly and narrowed the channel search field.
+- Increased stream buffering for unstable/slow links and configured additional playback retries.
 
 ## Changes in 0.4.2
 
