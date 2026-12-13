@@ -1,22 +1,31 @@
-# صفا تی‌وی — نسخه بازبینی‌شده رابط و ابزارهای زبان
+# SAFA TV Offline Dub — 0.3.0
 
-## تغییرات این نسخه
-- فشرده‌تر شدن فهرست شبکه‌ها و اختصاص فضای بیشتر به پنجره پخش (حدود ۲۹٪ فهرست و ۷۱٪ پخش).
-- انتقال نشان SAFA و وضعیت دوبله به بالای فهرست شبکه‌ها.
-- حالت تمام‌صفحه با پنهان‌کردن نوار وضعیت و پیمایش اندروید؛ خروج با دکمه ضربدر یا کلید بازگشت گوشی.
-- تم تیره آبی ـ فیروزه‌ای با گرادیان‌های شیشه‌ای و حاشیه‌های کریستالی.
-- بازنویسی چرخه تشخیص گفتار: توقف چرخه شنیدن هنگام ترجمه/پخش TTS، جلوگیری از گوش‌دادن به صدای دوبله خود برنامه، تلاش مجدد کنترل‌شده پس از سکوت یا خطای موقت.
-- فارسی در فهرست زبان ورودی قرار دارد. اگر صدای شبکه فارسی باشد، متن تشخیص‌شده بدون ترجمه دوباره به TTS فرستاده می‌شود.
-- دانلود مدل ترجمه زبان انتخابی به فارسی از داخل برنامه.
-- دسترسی به صفحه نصب داده‌های TTS و تنظیمات ورودی صوتی اندروید.
+Android IPTV player with M3U management, Persian offline speech recognition, translation-to-Persian and Persian TTS playback.
 
-## محدودیت فنی مهم — دوبله آفلاین واقعی
-این نسخه هنوز استخراج مستقیم صدای داخلی IPTV و دوبله کاملاً آفلاینِ مستقل از سرویس‌های گوشی را پیاده‌سازی نمی‌کند. ورودی تشخیص گفتار در این پیاده‌سازی همچنان میکروفون گوشی است؛ بنابراین صدای شبکه باید از بلندگو شنیده شود. `EXTRA_PREFER_OFFLINE` فقط یک درخواست به موتور تشخیص گفتار است و تضمین نمی‌کند موتور گوشی مدل آفلاین داشته باشد.
+## Speech engines
 
-ML Kit Translation شامل ترجمه متن به فارسی است، نه تشخیص گفتار و نه تولید صدای فارسی. دانلود زبان تشخیص گفتار و صدای TTS در اختیار موتور نصب‌شده روی گوشی (مانند Google Speech Services یا موتور سازنده) است و Android API عمومی برای دانلود اجباری یک مدل تشخیص گفتار فارسی توسط برنامه ارائه نمی‌کند. به همین دلیل اگر موتور گوشی فارسی را ارائه نکند، برنامه نمی‌تواند آن را از داخل خود تولید یا دانلود کند.
+- Persian speech recognition uses the Vosk Android engine. The app downloads the official `vosk-model-small-fa-0.42` model (about 53 MB) on first request and stores it in app-private storage. After download, Persian recognition runs locally without internet.
+- Other selected input languages use the Android SpeechRecognizer service. Offline support depends on the recognition engine and language model installed by the device manufacturer/provider. Android 13+ model download is requested from the selected recognition service where supported.
+- Translation uses Google ML Kit Translate. Each selected source language is downloaded as a source-to-Persian pair; Persian is the target language in each pair and does not have a separate target-only model download.
+- Persian text-to-speech uses the installed Android TTS engine. The app checks Persian voice availability and opens the engine's install-data screen. Android does not permit an app to silently install a system TTS voice package.
 
-برای دوبله آفلاین واقعی باید صدای ExoPlayer به PCM استخراج شود، موتور ASR آفلاین دارای مدل فارسی (مانند sherpa-onnx با مدل سازگار) در پروژه بسته‌بندی/دانلود شود، متن ترجمه شود و خروجی TTS فارسی محلی با زمان‌بندی پخش همگام گردد. این بخش نیازمند مدل‌های حجیم و آزمون روی دستگاه است و در این نسخه ادعا نمی‌شود که تکمیل شده است.
+## Dub microphone behavior
 
-## ساخت
-- Android Studio، JDK 17 و Android SDK 35 لازم است.
-- این سورس در محیط آماده‌سازی APK کامپایل نشده و روی گوشی آزمایش نشده است؛ پیش از انتشار باید با Gradle در Android Studio ساخته و روی دستگاه واقعی آزمایش شود.
+While the app speaks its Persian dub, the Vosk recognizer pauses processing microphone samples so it does not transcribe its own speaker output. The recognizer remains allocated and resumes after speech playback; a temporary recognition or translation error does not switch off the dub toggle.
+
+## M3U and player
+
+- Imported M3U files and URL playlists can be saved with a user-defined name and their source address. Saved entries can be reloaded or deleted.
+- Channel logos from `tvg-logo` are displayed when present; otherwise a TV icon is shown.
+- The player fills the available frame and uses zoom in full-screen mode. Vertical swipe on the right half adjusts volume; swipe on the left half adjusts screen brightness.
+- UI accents use a gold palette.
+
+## Build
+
+Open the project in Android Studio with JDK 17 and Android SDK 35, or run:
+
+```bash
+gradle assembleDebug
+```
+
+The Persian Vosk model is downloaded by the app after installation, not bundled in the APK.
