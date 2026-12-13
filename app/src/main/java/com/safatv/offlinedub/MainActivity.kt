@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -297,11 +299,18 @@ private fun SafaTvMainApp() {
                             Column(Modifier.weight(0.22f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
                                 .background(Glass).border(1.dp, Gold.copy(alpha=.4f), RoundedCornerShape(18.dp)).padding(6.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
+                                    Image(painter = painterResource(id = R.drawable.safa_logo), contentDescription = "نشان صفا تی‌وی",
+                                        modifier = Modifier.size(38.dp).clip(RoundedCornerShape(9.dp)))
+                                    Spacer(Modifier.width(5.dp))
                                     Column(Modifier.weight(1f)) {
-                                        Text("SAFA", color=Gold, fontSize=16.sp, fontWeight=FontWeight.ExtraBold, letterSpacing=2.sp)
+                                        Text("SAFA TV", color=Gold, fontSize=13.sp, fontWeight=FontWeight.ExtraBold, letterSpacing=1.sp)
+                                        Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(3.dp)) {
+                                            Icon(Icons.Default.Send, contentDescription="تلگرام", tint=Color(0xFF35BDEB), modifier=Modifier.size(10.dp))
+                                            Text("Tnhabrayto@", color=Color(0xFFBDEEFF), fontSize=7.sp, maxLines=1)
+                                        }
                                         Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                                            Box(Modifier.size(7.dp).clip(CircleShape).background(if (offlineDub) Color(0xFF43D17A) else Color(0xFFFF6B6B)))
-                                            Text(if (offlineDub) "دوبله آفلاین: روشن" else "دوبله آفلاین: خاموش", color=Gold, fontSize=9.sp)
+                                            Box(Modifier.size(6.dp).clip(CircleShape).background(if (offlineDub) Color(0xFF43D17A) else Color(0xFFFF6B6B)))
+                                            Text(if (offlineDub) "دوبله آفلاین: روشن" else "دوبله آفلاین: خاموش", color=Gold, fontSize=8.sp)
                                         }
                                     }
                                     TextButton(onClick={tab=true}, contentPadding=PaddingValues(horizontal=5.dp, vertical=0.dp)) {
@@ -311,10 +320,10 @@ private fun SafaTvMainApp() {
                                 Spacer(Modifier.height(3.dp))
                                 OutlinedTextField(
                                     value=search, onValueChange={search=it},
-                                    modifier=Modifier.fillMaxWidth().height(40.dp),
-                                    placeholder={Text("جستجوی شبکه", fontSize=9.sp)},
+                                    modifier=Modifier.fillMaxWidth().height(34.dp),
+                                    placeholder={Text("جستجوی شبکه", fontSize=8.sp)},
                                     leadingIcon={Icon(Icons.Default.Search,null, modifier=Modifier.size(17.dp))},
-                                    singleLine=true, textStyle=MaterialTheme.typography.labelSmall.copy(fontSize=10.sp),
+                                    singleLine=true, textStyle=MaterialTheme.typography.labelSmall.copy(fontSize=9.sp),
                                     colors=fieldColors()
                                 )
                                 Spacer(Modifier.height(3.dp))

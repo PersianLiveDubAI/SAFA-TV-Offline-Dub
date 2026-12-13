@@ -422,7 +422,11 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
         }, modifier = Modifier.fillMaxWidth()) {
             Icon(if (modelReady) Icons.Default.CheckCircle else Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text(if (downloadingSpeech) "در حال دانلود Whisper…" else if (modelReady) "✓ مدل تشخیص نصب شده" else "دانلود مدل تشخیص گفتار")
         }
-        if (downloadingSpeech) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        if (downloadingSpeech) {
+            if (speechProgress > 0f) LinearProgressIndicator(progress = { speechProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+            else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Text(if (speechProgress > 0f) "دانلود Whisper: ${(speechProgress * 100).toInt()}٪" else "در حال دانلود Whisper…", color = OfflineGold, fontSize = 11.sp)
+        }
         HorizontalDivider(color = OfflineGold.copy(alpha = .5f))
         Text("۲) دانلود صدای فارسی Piper", color = OfflineGold, fontSize = 14.sp)
         Text("صدای فارسی Gyro با موتور محلی Sherpa-ONNX؛ مستقل از موتور TTS گوشی. حجم بسته به نسخه مدل متغیر است.", color = OfflineSoft, fontSize = 10.sp)
@@ -437,7 +441,11 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
         }, modifier = Modifier.fillMaxWidth()) {
             Icon(if (voiceReady) Icons.Default.CheckCircle else Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text(if (downloadingVoice) "در حال دانلود صدا…" else if (voiceReady) "✓ صدای فارسی نصب شده" else "دانلود صدای دوبله فارسی")
         }
-        if (downloadingVoice) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        if (downloadingVoice) {
+            if (voiceProgress > 0f) LinearProgressIndicator(progress = { voiceProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+            else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Text(if (voiceProgress > 0f) "دانلود صدای Gyro: ${(voiceProgress * 100).toInt()}٪" else "در حال دانلود صدای Gyro…", color = OfflineGold, fontSize = 11.sp)
+        }
         HorizontalDivider(color = OfflineGold.copy(alpha = .5f))
         Text("دانلود زبان‌های ترجمه به فارسی", color = OfflineGold, fontSize = 14.sp)
         Text("این بخش همان Google ML Kit فعلی پروژه است؛ مدل ترجمه برای استفادهٔ بعدی آفلاین دانلود می‌شود.", color = OfflineSoft, fontSize = 10.sp)
@@ -466,7 +474,10 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
                     }) { Icon(Icons.Default.Download, null); Text(if (isBusy) "در حال دانلود" else "دانلود", fontSize = 10.sp) }
                 }
             }
-            if (isBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            if (isBusy) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text("در حال دانلود مدل ${language.title}… (ML Kit درصد دقیق را ارائه نمی‌کند)", color = OfflineGold, fontSize = 10.sp)
+            }
         }
     }
 }
