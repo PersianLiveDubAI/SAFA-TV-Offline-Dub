@@ -52,6 +52,8 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -121,10 +123,20 @@ private fun ActivationScreen(onActivated: () -> Unit) {
 private fun SafaTvMainApp() {
     val context = LocalContext.current
     val player = remember {
+        // Larger buffers and longer network timeouts help streams survive unstable/slow links.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 60_000, 2_500, 5_000)
+            .setBufferDurationsMs(45_000, 180_000, 10_000, 20_000)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
-        ExoPlayer.Builder(context).setLoadControl(loadControl).build()
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setConnectTimeoutMs(45_000)
+            .setReadTimeoutMs(90_000)
+            .setAllowCrossProtocolRedirects(true)
+            .setUserAgent("SAFA-TV/1.2 (Android)")
+        ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(httpFactory))
+            .build()
     }
     DisposableEffect(player) { onDispose { player.release() } }
     val scope = rememberCoroutineScope()
@@ -303,27 +315,27 @@ private fun SafaTvMainApp() {
                                         modifier = Modifier.size(38.dp).clip(RoundedCornerShape(9.dp)))
                                     Spacer(Modifier.width(5.dp))
                                     Column(Modifier.weight(1f)) {
-                                        Text("SAFA TV", color=Gold, fontSize=13.sp, fontWeight=FontWeight.ExtraBold, letterSpacing=1.sp)
+                                        Text("SAFA TV", color=Gold, fontSize=14.sp, fontWeight=FontWeight.ExtraBold, letterSpacing=1.sp)
                                         Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(3.dp)) {
                                             Icon(Icons.Default.Send, contentDescription="تلگرام", tint=Color(0xFF35BDEB), modifier=Modifier.size(10.dp))
-                                            Text("Tnhabrayto@", color=Color(0xFFBDEEFF), fontSize=7.sp, maxLines=1)
+                                            Text("Tnhabrayto@", color=Color(0xFFBDEEFF), fontSize=8.sp, maxLines=1)
                                         }
                                         Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                                             Box(Modifier.size(6.dp).clip(CircleShape).background(if (offlineDub) Color(0xFF43D17A) else Color(0xFFFF6B6B)))
-                                            Text(if (offlineDub) "دوبله آفلاین: روشن" else "دوبله آفلاین: خاموش", color=Gold, fontSize=8.sp)
+                                            Text(if (offlineDub) "دوبله آفلاین: روشن" else "دوبله آفلاین: خاموش", color=Gold, fontSize=9.sp)
                                         }
                                     }
                                     TextButton(onClick={tab=true}, contentPadding=PaddingValues(horizontal=5.dp, vertical=0.dp)) {
-                                        Text("اتصال", color=Gold, fontSize=10.sp)
+                                        Text("اتصال", color=Gold, fontSize=11.sp)
                                     }
                                 }
                                 Spacer(Modifier.height(3.dp))
                                 OutlinedTextField(
                                     value=search, onValueChange={search=it},
-                                    modifier=Modifier.fillMaxWidth().height(34.dp),
-                                    placeholder={Text("جستجوی شبکه", fontSize=8.sp)},
+                                    modifier=Modifier.fillMaxWidth(0.90f).height(38.dp).align(Alignment.CenterHorizontally),
+                                    placeholder={Text("جستجوی شبکه", fontSize=11.sp)},
                                     leadingIcon={Icon(Icons.Default.Search,null, modifier=Modifier.size(17.dp))},
-                                    singleLine=true, textStyle=MaterialTheme.typography.labelSmall.copy(fontSize=9.sp),
+                                    singleLine=true, textStyle=MaterialTheme.typography.labelSmall.copy(fontSize=12.sp),
                                     colors=fieldColors()
                                 )
                                 Spacer(Modifier.height(3.dp))
@@ -344,11 +356,11 @@ private fun SafaTvMainApp() {
                                                 } else Icon(Icons.Default.Tv, null, tint=Gold, modifier=Modifier.size(15.dp))
                                             }
                                             Spacer(Modifier.width(6.dp))
-                                            Text(c.name, color=Pale, fontSize=9.sp, maxLines=1)
+                                            Text(c.name, color=Pale, fontSize=10.sp, maxLines=1)
                                         }
                                     }
                                 }
-                                Text(status, color=Muted, fontSize=9.sp, maxLines=2)
+                                Text(status, color=Muted, fontSize=10.sp, maxLines=2)
                             }
                             Column(Modifier.weight(0.78f).fillMaxHeight(), verticalArrangement=Arrangement.spacedBy(0.dp)) {
                                 Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(10.dp))
@@ -377,7 +389,7 @@ private fun SafaTvMainApp() {
                                         Icon(Icons.Default.Fullscreen, "بزرگ‌نمایی", tint=Gold)
                                     }
                                     FilledTonalButton(onClick={tab=true}, modifier=Modifier.align(Alignment.BottomEnd).padding(8.dp), contentPadding=PaddingValues(horizontal=8.dp, vertical=3.dp)) {
-                                        Icon(Icons.Default.Settings, null); Text("ابزارها", fontSize=10.sp)
+                                        Icon(Icons.Default.Settings, null); Text("ابزارها", fontSize=11.sp)
                                     }
                                 }
                             }
@@ -448,22 +460,22 @@ private fun SafaTvMainApp() {
                 OutlinedTextField(value=url,onValueChange=onUrlChange,modifier=Modifier.fillMaxWidth(),singleLine=true,
                     placeholder={Text("نشانی اینترنتی M3U / M3U8")},keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri),colors=fieldColors())
                 Button(onClick=onImportUrl,enabled=!loading,modifier=Modifier.fillMaxWidth()) { Text(if(loading) "در حال دریافت…" else "افزودن از نشانی اینترنتی") }
-                Text("فهرست‌های ذخیره‌شده", color=Gold, fontWeight=FontWeight.Bold, fontSize=13.sp)
-                if (savedPlaylists.isEmpty()) Text("هنوز فهرست M3U ذخیره نشده است.", color=Muted, fontSize=10.sp)
+                Text("فهرست‌های ذخیره‌شده", color=Gold, fontWeight=FontWeight.Bold, fontSize=14.sp)
+                if (savedPlaylists.isEmpty()) Text("هنوز فهرست M3U ذخیره نشده است.", color=Muted, fontSize=11.sp)
                 savedPlaylists.forEach { item ->
                     Row(verticalAlignment=Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).clickable { onLoadPlaylist(item) }.padding(vertical=3.dp)) {
-                            Text(item.name, color=Pale, fontSize=12.sp, maxLines=1)
-                            Text(item.address, color=Muted, fontSize=9.sp, maxLines=1)
+                            Text(item.name, color=Pale, fontSize=13.sp, maxLines=1)
+                            Text(item.address, color=Muted, fontSize=10.sp, maxLines=1)
                         }
                         IconButton(onClick={onLoadPlaylist(item)}) { Icon(Icons.Default.PlayArrow, "بارگذاری", tint=Gold) }
                         IconButton(onClick={onDeletePlaylist(item)}) { Icon(Icons.Default.Delete, "حذف", tint=Gold) }
                     }
                 }
-                Text("گروه مقصد برای شبکه‌های جدید",color=Gold,fontSize=12.sp)
+                Text("گروه مقصد برای شبکه‌های جدید",color=Gold,fontSize=13.sp)
                 Row(horizontalArrangement=Arrangement.spacedBy(5.dp)) {
                     (listOf("همه")+categories).forEach { group ->
-                        FilterChip(selected=selectedCategory==group,onClick={onSelectCategory(group)},label={Text(group,fontSize=10.sp)})
+                        FilterChip(selected=selectedCategory==group,onClick={onSelectCategory(group)},label={Text(group,fontSize=11.sp)})
                     }
                 }
                 Row(verticalAlignment=Alignment.CenterVertically) {
@@ -473,7 +485,7 @@ private fun SafaTvMainApp() {
                 }
                 categories.forEach { group ->
                     Row(verticalAlignment=Alignment.CenterVertically) {
-                        Text("پوشه $group",color=Gold,modifier=Modifier.weight(1f),fontSize=12.sp)
+                        Text("پوشه $group",color=Gold,modifier=Modifier.weight(1f),fontSize=13.sp)
                         IconButton(onClick={onDeleteCategory(group)}) { Icon(Icons.Default.Delete,null,tint=Gold) }
                     }
                 }
@@ -482,11 +494,11 @@ private fun SafaTvMainApp() {
                 Divider(color=Gold.copy(alpha=.6f))
                 Text("اتصال دوبله و زبان",color=Gold,fontWeight=FontWeight.Bold)
                 Row(verticalAlignment=Alignment.CenterVertically) {
-                    Text("اتصال دوبله آفلاین با تشخیص گفتار از میکروفون",color=Gold,modifier=Modifier.weight(1f), fontSize=11.sp)
+                    Text("اتصال دوبله آفلاین با تشخیص گفتار از میکروفون",color=Gold,modifier=Modifier.weight(1f), fontSize=12.sp)
                     Switch(checked=offline,onCheckedChange=onOffline)
                 }
-                Text("زبان خروجی دوبله: فارسی", color=Gold, fontSize=12.sp)
-                Text("میزان صدای شبکه",color=Gold,fontSize=12.sp)
+                Text("زبان خروجی دوبله: فارسی", color=Gold, fontSize=13.sp)
+                Text("میزان صدای شبکه",color=Gold,fontSize=13.sp)
                 Slider(value=volume,onValueChange=onVolumeChange)
             }
             run {
