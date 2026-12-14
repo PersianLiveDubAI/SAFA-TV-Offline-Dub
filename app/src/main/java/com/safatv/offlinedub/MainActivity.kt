@@ -438,6 +438,32 @@ private fun SafaTvMainApp() {
                                                 .padding(horizontal = 14.dp, vertical = 7.dp)
                                         )
                                     }
+                                    Row(
+                                        modifier = Modifier.align(Alignment.BottomStart).padding(7.dp)
+                                            .clip(RoundedCornerShape(24.dp)).background(Color(0x99000000)),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        IconButton(onClick = {
+                                            if (channels.isNotEmpty()) {
+                                                val target = if (selected < 0) 0 else (selected - 1).coerceAtLeast(0)
+                                                selected = target
+                                                val channel = channels[target]
+                                                runCatching { player.setMediaItem(MediaItem.fromUri(channel.streamUrl)); player.prepare(); player.playWhenReady = true }
+                                            }
+                                        }, enabled = channels.isNotEmpty()) {
+                                            Icon(Icons.Default.SkipPrevious, "شبکه قبلی", tint = Gold)
+                                        }
+                                        IconButton(onClick = {
+                                            if (channels.isNotEmpty()) {
+                                                val target = if (selected < 0) 0 else (selected + 1).coerceAtMost(channels.lastIndex)
+                                                selected = target
+                                                val channel = channels[target]
+                                                runCatching { player.setMediaItem(MediaItem.fromUri(channel.streamUrl)); player.prepare(); player.playWhenReady = true }
+                                            }
+                                        }, enabled = channels.isNotEmpty()) {
+                                            Icon(Icons.Default.SkipNext, "شبکه بعدی", tint = Gold)
+                                        }
+                                    }
                                     IconButton(onClick={full=true}, modifier=Modifier.align(Alignment.TopEnd).padding(5.dp)) {
                                         Icon(Icons.Default.Fullscreen, "بزرگ‌نمایی", tint=Gold)
                                     }

@@ -50,6 +50,7 @@ import kotlinx.coroutines.tasks.await
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -106,6 +107,9 @@ fun OfflineLanguageTools(
     var useGemini by remember { mutableStateOf(false) }
     var testingGemini by remember { mutableStateOf(false) }
     var liveSession by remember { mutableStateOf<GeminiLiveDubbing?>(null) }
+    var selectedGeminiVoice by remember { mutableStateOf("Kore") }
+    var geminiOutputVolume by remember { mutableFloatStateOf(1f) }
+    LaunchedEffect(geminiOutputVolume) { liveSession?.setOutputVolume(geminiOutputVolume) }
     val liveAudioListener: (ShortArray) -> Unit = remember { { samples -> liveSession?.sendAudio(samples) } }
     var status by remember { mutableStateOf("ابتدا مدل تشخیص و صدای فارسی را دانلود کنید.") }
     var speechStatus by remember { mutableStateOf("مدل Whisper چندزبانه هنوز نصب نشده است.") }
@@ -145,7 +149,7 @@ fun OfflineLanguageTools(
         }
     }
 
-    LaunchedEffect(geminiEnabled, geminiKey) {
+    LaunchedEffect(geminiEnabled, geminiKey, selectedGeminiVoice) {
         PlayerAudioTap.removeListener(liveAudioListener)
         liveSession?.close()
         liveSession = null
@@ -156,8 +160,11 @@ fun OfflineLanguageTools(
             }
             return@LaunchedEffect
         }
+        val connectionReady = AtomicBoolean(false)
         val session = GeminiLiveDubbing(
             apiKey = geminiKey,
+            voiceName = selectedGeminiVoice,
+            initialOutputVolume = geminiOutputVolume,
             onStatus = { message ->
                 // Network callbacks are informational only. Do not mutate the effect key
                 // while connect() is awaiting setupComplete; that used to cancel the
@@ -166,7 +173,7 @@ fun OfflineLanguageTools(
                     geminiKeyStatus = message
                     val disconnected = message.contains("اتصال Gemini Live ناموفق", ignoreCase = true) ||
                         message.contains("اتصال Gemini Live بسته شد", ignoreCase = true)
-                    if (disconnected) {
+                    if (disconnected && connectionReady.get()) {
                         onGeminiToggle(false)
                         onGeminiStateChange(geminiKey.isNotBlank(), false, message)
                     }
@@ -185,6 +192,7 @@ fun OfflineLanguageTools(
             // Keep the UI state as CONNECTING, not CONNECTED, until setupComplete.
             status = geminiKeyStatus
             session.connect()
+            connectionReady.set(true)
             liveSession = session
             PlayerAudioTap.addListener(liveAudioListener)
             geminiKeyStatus = "Gemini Live متصل است؛ صدای شبکه مستقیماً برای دوبله ارسال می‌شود."
@@ -656,6 +664,13 @@ fun OfflineLanguageTools(
             },
             enabled = geminiKey.isNotBlank() && !testingGemini
         ) { Text(if (testingGemini) "در حال آزمایش…" else "آزمایش اتصال Gemini") }
+        Text("صدای دوبله آنلاین", color = OfflineGold, fontSize = 13.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            FilterChip(selected = selectedGeminiVoice == "Puck", onClick = { selectedGeminiVoice = "Puck" }, label = { Text("مرد") })
+            FilterChip(selected = selectedGeminiVoice == "Kore", onClick = { selectedGeminiVoice = "Kore" }, label = { Text("زن") })
+        }
+        Text("بلندی صدای دوبله فارسی آنلاین", color = OfflineSoft, fontSize = 12.sp)
+        Slider(value = geminiOutputVolume, onValueChange = { geminiOutputVolume = it }, valueRange = 0f..1f)
         Text(geminiKeyStatus, color = OfflineSoft, fontSize = 12.sp)
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text("اتصال دوبله زنده Gemini Live (نیازمند اینترنت)", color = OfflineSoft, modifier = Modifier.weight(1f), fontSize = 13.sp)

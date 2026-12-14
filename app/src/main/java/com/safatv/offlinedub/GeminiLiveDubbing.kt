@@ -8,6 +8,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.TimeoutCancellationException
+import java.io.IOException
 import okhttp3.OkHttpClient
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
@@ -17,14 +19,18 @@ import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.Executors
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Gemini Live speech-to-speech session. Input is PCM16 mono/16 kHz; output is PCM16 mono/24 kHz. */
 class GeminiLiveDubbing(
     private val apiKey: String,
     private val onStatus: (String) -> Unit,
-    private val onTranscript: (String) -> Unit = {}
+    private val onTranscript: (String) -> Unit = {},
+    private val voiceName: String = "Kore",
+    initialOutputVolume: Float = 1f
 ) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
@@ -41,11 +47,23 @@ class GeminiLiveDubbing(
         // UI callbacks must never be allowed to crash OkHttp's dispatcher thread.
         runCatching { statusCallback.get().invoke(message) }
     }
-    private val audioWriter = Executors.newSingleThreadExecutor()
-    // Never encode/base64 or serialize network messages on ExoPlayer's audio-render thread.
-    private val audioSender = Executors.newSingleThreadExecutor()
+    private val audioWriter = ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(24),
+        ThreadPoolExecutor.DiscardOldestPolicy()
+    )
+    // Bound queued audio so a slow/blocked network cannot grow memory until Android kills the app.
+    private val audioSender = ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(40),
+        ThreadPoolExecutor.AbortPolicy()
+    )
     @Volatile private var socket: WebSocket? = null
     @Volatile private var outputTrack: AudioTrack? = null
+    @Volatile private var outputVolume: Float = initialOutputVolume.coerceIn(0f, 1f)
+
+    fun setOutputVolume(value: Float) {
+        outputVolume = value.coerceIn(0f, 1f)
+        runCatching { outputTrack?.setVolume(outputVolume) }
+    }
 
     suspend fun connect() = withContext(Dispatchers.IO) {
         check(apiKey.isNotBlank()) { "کلید Gemini وارد نشده است." }
@@ -66,8 +84,10 @@ class GeminiLiveDubbing(
                     // can cause the server to reject the session before setupComplete.
                     .put("generationConfig", JSONObject()
                         .put("responseModalities", JSONArray().put("AUDIO"))
-                        .put("speechConfig", JSONObject().put("voiceConfig", JSONObject()
-                            .put("prebuiltVoiceConfig", JSONObject().put("voiceName", "Kore")))))
+                        .put("speechConfig", JSONObject()
+                            .put("languageCode", "fa-IR")
+                            .put("voiceConfig", JSONObject()
+                                .put("prebuiltVoiceConfig", JSONObject().put("voiceName", voiceName)))))
                     .put("outputAudioTranscription", JSONObject())
                     .put("inputAudioTranscription", JSONObject())
                     .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text",
@@ -127,7 +147,14 @@ class GeminiLiveDubbing(
                     .getOrDefault("")
                     .replace(apiKey, "[API_KEY_REDACTED]")
                     .replace(Regex("""(?i)(key["']*\s*[:=]\s*["']?)[^&"'\s}]+"""), "\$1[REDACTED]")
-                    .take(700)
+                    .let { raw ->
+                        // Google may return an HTML robot/403 page instead of JSON.
+                        val title = Regex("""(?is)<title[^>]*>(.*?)</title>""").find(raw)?.groupValues?.get(1)
+                        val plain = raw.replace(Regex("""(?is)<(script|style)[^>]*>.*?</\1>"""), " ")
+                            .replace(Regex("""<[^>]+>"""), " ")
+                            .replace(Regex("""\s+"""), " ").trim()
+                        (title?.let { "صفحه خطای HTML: ${it.trim()}" } ?: plain).take(260)
+                    }
                 val detail = buildString {
                     append(t.localizedMessage ?: "خطای شبکه/API")
                     if (httpCode != null) append(" | HTTP $httpCode")
@@ -161,8 +188,14 @@ class GeminiLiveDubbing(
         })
         try {
             withTimeout(25_000) { ready.await() }
+        } catch (e: TimeoutCancellationException) {
+            socket?.cancel()
+            throw IOException("مهلت ۲۵ ثانیه‌ای آماده‌سازی Gemini تمام شد؛ اتصال شبکه یا پاسخ setupComplete دریافت نشد.", e)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            socket?.cancel()
+            throw e
         } catch (e: Exception) {
-            socket?.close(1001, "Gemini setup did not complete")
+            socket?.cancel()
             throw e
         }
     }
@@ -183,12 +216,22 @@ class GeminiLiveDubbing(
                 val audio = JSONObject()
                     .put("mimeType", "audio/pcm;rate=16000")
                     .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
-                val accepted = socket?.send(
+                val activeSocket = socket ?: return@execute
+                // OkHttp buffers outgoing WebSocket frames; cap that buffer to prevent
+                // memory growth when the network/VPN becomes slow.
+                if (activeSocket.queueSize() > 1_000_000L) {
+                    reportStatus("سرعت شبکه برای دوبله زنده کافی نیست؛ برای جلوگیری از پرشدن حافظه، بخشی از صدای عقب‌افتاده حذف شد.")
+                    return@execute
+                }
+                val accepted = activeSocket.send(
                     JSONObject().put("realtimeInput", JSONObject().put("audio", audio)).toString()
-                ) ?: false
+                )
                 if (!accepted) reportStatus("ارسال صدای زنده به Gemini انجام نشد؛ وضعیت اتصال را بررسی کنید.")
             }
-        }.onFailure { reportStatus("صف ارسال صدای Gemini در دسترس نیست: ${it.localizedMessage ?: "خطای داخلی"}") }
+        }.onFailure {
+            if (it is RejectedExecutionException) reportStatus("شبکه از پردازش صدای زنده عقب افتاده؛ برای جلوگیری از بسته‌شدن برنامه، صدای قدیمی صف حذف می‌شود.")
+            else reportStatus("صف ارسال صدای Gemini در دسترس نیست: ${it.localizedMessage ?: "خطای داخلی"}")
+        }
     }
 
     @Synchronized private fun playPcm(bytes: ByteArray) {
@@ -201,7 +244,7 @@ class GeminiLiveDubbing(
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(24000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
                 .setBufferSizeInBytes(maxOf(min, 24000 * 2 / 2))
-                .setTransferMode(AudioTrack.MODE_STREAM).build().also { it.play(); outputTrack = it }
+                .setTransferMode(AudioTrack.MODE_STREAM).build().also { it.setVolume(outputVolume); it.play(); outputTrack = it }
         }
         // Keep network callbacks non-blocking while preserving every returned PCM byte in order.
         runCatching {
