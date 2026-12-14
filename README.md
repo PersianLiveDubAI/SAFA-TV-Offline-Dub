@@ -1,4 +1,16 @@
-# SAFA-TV Offline Dub 0.6.3
+# SAFA-TV Offline Dub 0.6.4
+
+## Changes in 0.6.4
+- Moved search, offline status, Gemini connection light/toggle, and Tools shortcut into a full-width toolbar above the channel list/player so they remain visible and do not consume channel-list space.
+- Removed the narrow sidebar's duplicate status/search controls.
+- Routed Gemini WebSocket status and transcript callbacks to Android's main thread before updating Compose state, reducing lifecycle/thread-related crashes when connection starts or fails.
+- Moved the Gemini API key from the WebSocket URL query string into the `x-goog-api-key` request header.
+- Added immediate handling of Live API setup/auth/model error payloads instead of waiting for the connection timeout.
+- Selected `models/gemini-3.1-flash-live-preview` for realtime audio in this build because recent reports indicate intermittent realtime-audio stalls with `gemini-3.8-live`; this does not remove the need to verify API access for the user's key.
+- Preserved the existing offline Whisper/ML Kit/Piper-Gyro pipeline without changing its recognition/translation logic.
+- Bumped Android version to 0.6.4.
+
+**Verification note:** ZIP integrity can be checked locally, but this environment does not have Gradle/Android SDK configured. No APK build, emulator run, or physical-device crash test has been performed. A Logcat stack trace is still required to prove the exact cause of the user's force-close.
 
 ## Changes in 0.6.3
 - Fixed the Gemini Live audio frame schema: outgoing PCM is now sent as `realtimeInput.audio` with `mimeType` and `data`, matching the Live API BidiGenerateContent protocol. The previous `realtimeInput.mediaChunks` envelope was not the documented audio input shape and could prevent live dubbing from starting after a successful WebSocket handshake.
@@ -161,3 +173,40 @@ The activation key is embedded in the app for local gating only; it is not a sec
 - صف محدود برای کنترل تأخیر و جلوگیری از مصرف نامحدود حافظه.
 
 توجه: به‌علت وابستگی دوبله آنلاین به اینترنت و زمان پاسخ مدل، بدون قطعی بودن آن قابل تضمین نیست. سورس این نسخه در این محیط با Gradle کامپایل و روی گوشی تست نشده است.
+
+
+## Version 0.6.5
+- Updated the Gemini Developer API Live model selection to the currently documented `gemini-3.8-live`.
+- Made Live setup timeout close the pending WebSocket and report a controlled connection failure.
+- Guarded asynchronous PCM playback queue/write failures so native audio errors are surfaced as status instead of escaping callback threads.
+- Reflowed the home-screen offline/Gemini controls and channel search into two rows above the channel list.
+- Offline Whisper, ML Kit translation, and Piper/Gyro processing logic intentionally left unchanged.
+- Build and device runtime validation are still required; no APK is included.
+
+
+## نسخه 0.6.6
+- اصلاح احراز هویت Gemini Live: کلید Gemini Developer API طبق مستندات رسمی در پارامتر `key` آدرس WebSocket ارسال می‌شود؛ هدر `x-goog-api-key` برای این اتصال استفاده نمی‌شود.
+- اصلاح ساختار پیام `setup`: مدل، `responseModalities`، `speechConfig` و تنظیمات رونویسی در سطح صحیح پیام Live API قرار گرفتند.
+- کنترل نتیجه ارسال قطعات صوتی و گزارش خطای ارسال به‌جای نادیده‌گرفتن آن.
+- نوار وضعیت Gemini/آفلاین و جستجو همچنان بالای فهرست شبکه‌ها قرار دارد.
+- موتور آفلاین Whisper + ML Kit Translate + Piper/Gyro حفظ شده است؛ مدل‌های Whisper، صدای Gyro و مدل‌های ترجمه باید یک‌بار دانلود شوند تا بعداً بدون اینترنت کار کنند.
+
+
+## نسخه ۰.۶.۷
+- اصلاح ساختار پیام آغاز نشست Gemini Live: تنظیمات صدا و response modalities اکنون در generationConfig قرار دارند؛ در نسخه قبلی این فیلدها در سطح اشتباه JSON قرار گرفته بودند و می‌توانستند باعث رد شدن نشست شوند.
+- حفظ ذخیره‌سازی رمزگذاری‌شده کلید API با Android Keystore و SharedPreferences و بررسی بازیابی پس از ذخیره.
+- نوار وضعیت دوبله آفلاین، وضعیت Gemini و جستجوی شبکه در بالای فهرست شبکه‌ها باقی مانده است.
+- تنظیم تشخیص گفتار آفلاین شامل پیش‌نگر صوتی برای ابتدای کلمات، آستانه تطبیقی و سکوت پایان جمله ۴۸۰ میلی‌ثانیه حفظ شده است.
+
+
+## نسخه 0.6.8
+- انتقال تبدیل PCM، Base64 و ساخت پیام‌های Gemini به صف جداگانه تا مسیر صدای ExoPlayer درگیر پردازش شبکه نشود.
+- بزرگ‌تر شدن ستون فهرست شبکه‌ها و واضح‌تر شدن چراغ‌های وضعیت آفلاین و Gemini/AI Key در نوار بالای صفحه.
+- حفظ موتورهای Whisper، ترجمه محلی ML Kit، صدای فارسی Piper/Gyro و تنظیمات کاهش تأخیر نسخه قبل.
+
+
+## نسخه 0.6.9 (اصلاحات رابط و خطای اتصال)
+- افزایش سهم عرض فهرست شبکه‌ها از ۳۰٪ به ۴۰٪ در صفحه اصلی.
+- تفکیک خطای DNS از خطای کلید Gemini و اعلام اینکه کلید ذخیره‌شده در اثر خطای DNS حذف نمی‌شود.
+- افزایش versionCode به 23.
+- این سورس در این محیط روی دستگاه اندرویدی اجرا نشده و APK نهایی اعتبارسنجی نشده است.
