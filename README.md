@@ -30,3 +30,9 @@ Open the project in Android Studio with JDK 17 and Android SDK 35, then run `ass
 - انتخاب صدای دوبله مرد (Puck) یا زن (Kore) در تنظیمات آنلاین.
 - کنترل مستقل بلندی صدای اصلی شبکه و صدای دوبله فارسی آنلاین.
 - اعمال بلندی صدا روی AudioTrack خروجی Gemini و پاک‌کردن بافر هنگام interruption.
+
+## Version 0.8.3
+- Fixed a connection lifecycle bug: informational WebSocket status callbacks no longer toggle the Gemini switch or cancel the active setup coroutine before `setupComplete`.
+- The main player now mutes original program audio only after Gemini reports a fully established Live session; original audio remains available while setup is pending or fails.
+- Increased the Live session setup deadline to 60 seconds for slow mobile/VPN routes while retaining immediate reporting of explicit server errors.
+- Added an explicit Persian speech-translation instruction to the Gemini 4 Live Translate session setup.
