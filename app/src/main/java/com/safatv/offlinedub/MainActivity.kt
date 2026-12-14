@@ -52,6 +52,10 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -126,9 +130,11 @@ private fun ActivationScreen(onActivated: () -> Unit) {
     }
 }
 
+@OptIn(UnstableApi::class)
 @Composable
 private fun SafaTvMainApp() {
     val context = LocalContext.current
+    val pcmTapProcessor = remember { PlayerPcmTapProcessor() }
     val player = remember {
         // Larger buffers and longer network timeouts help streams survive unstable/slow links.
         val loadControl = DefaultLoadControl.Builder()
@@ -140,7 +146,19 @@ private fun SafaTvMainApp() {
             .setReadTimeoutMs(120_000)
             .setAllowCrossProtocolRedirects(true)
             .setUserAgent("SAFA-TV/1.2 (Android)")
-        ExoPlayer.Builder(context)
+        val renderersFactory = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: android.content.Context,
+                enableFloatOutput: Boolean,
+                enableAudioOutputPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(false)
+                    .setAudioProcessors(arrayOf(pcmTapProcessor))
+                    .build()
+            }
+        }
+        ExoPlayer.Builder(context, renderersFactory)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(httpFactory))
             .build()
@@ -159,7 +177,10 @@ private fun SafaTvMainApp() {
     var offlineDub by remember { mutableStateOf(false) }
     var volume by remember { mutableFloatStateOf(1f) }
     var dubbingPlaybackActive by remember { mutableStateOf(false) }
-    LaunchedEffect(volume, dubbingPlaybackActive, offlineDub) { player.volume = if (dubbingPlaybackActive || offlineDub) (volume * 0.18f).coerceIn(0f, 1f) else volume }
+    var geminiConfigured by remember { mutableStateOf(false) }
+    var geminiEnabled by remember { mutableStateOf(false) }
+    var geminiStatus by remember { mutableStateOf("وضعیت Gemini هنوز بررسی نشده است.") }
+    LaunchedEffect(volume, dubbingPlaybackActive, offlineDub, geminiEnabled) { player.volume = if (dubbingPlaybackActive || offlineDub || geminiEnabled) (volume * 0.18f).coerceIn(0f, 1f) else volume }
     var categories by remember { mutableStateOf(listOf("ایران", "اروپا", "ترکیه")) }
     var selectedCategory by remember { mutableStateOf("همه") }
     var savedPlaylists by remember { mutableStateOf(readSavedPlaylists(context)) }
@@ -392,8 +413,23 @@ private fun SafaTvMainApp() {
                                             change.consume()
                                         }
                                     }) { }
-                                    Text(channels.getOrNull(selected)?.name ?: "پنجره پخش", Modifier.align(Alignment.TopStart).padding(10.dp),
-                                        color=Gold, fontWeight=FontWeight.Bold)
+                                    Column(Modifier.align(Alignment.TopStart).padding(10.dp)) {
+                                        Text(channels.getOrNull(selected)?.name ?: "پنجره پخش",
+                                            color=Gold, fontWeight=FontWeight.Bold)
+                                        Row(verticalAlignment=Alignment.CenterVertically,
+                                            modifier=Modifier.clip(RoundedCornerShape(20.dp)).background(Color(0xCC160A2B)).padding(horizontal=8.dp, vertical=3.dp)) {
+                                            Box(Modifier.size(7.dp).clip(CircleShape).background(
+                                                if (geminiConfigured && geminiStatus.contains("ناموفق")) Color(0xFFFF6B6B)
+                                                else if (geminiConfigured && (geminiStatus.contains("موفق") || geminiStatus.contains("متصل"))) Color(0xFF43D17A)
+                                                else if (geminiConfigured) Color(0xFFFFC04D) else Color(0xFFFF6B6B)))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(if (!geminiConfigured) "Gemini Live: کلید ثبت نشده" else geminiStatus,
+                                                color=Gold, fontSize=11.sp, maxLines=1)
+                                            Spacer(Modifier.width(5.dp))
+                                            Switch(checked=geminiEnabled, onCheckedChange={ geminiEnabled=it; if (it) offlineDub=false },
+                                                enabled=geminiConfigured, modifier=Modifier.height(24.dp))
+                                        }
+                                    }
                                     IconButton(onClick={full=true}, modifier=Modifier.align(Alignment.TopEnd).padding(5.dp)) {
                                         Icon(Icons.Default.Fullscreen, "بزرگ‌نمایی", tint=Gold)
                                     }
@@ -406,7 +442,7 @@ private fun SafaTvMainApp() {
                         }
                     }
                 }
-                ToolsPanel(offlineDub, {offlineDub=it},
+                ToolsPanel(offlineDub, {offlineDub=it; if (it) geminiEnabled=false},
                     modifier=if (tab) Modifier else Modifier.size(0.dp),
                     onBack={tab=false}, onPickFile={filePicker.launch(arrayOf("*/*"))},
                     onPickFolder={folderPicker.launch(null)}, url=url, onUrlChange={url=it},
@@ -418,7 +454,14 @@ private fun SafaTvMainApp() {
                     onAddCategory={name -> if(name.isNotBlank() && name !in categories) categories=categories+name.trim()},
                     onDeleteCategory={name -> if(name !in listOf("ایران","اروپا","ترکیه")) { categories=categories-name; channels=channels.map { if(it.category==name) it.copy(category="همه") else it } } },
                     volume=volume, onVolumeChange={volume=it; player.volume=it},
-                    onDubbingPlaybackChange={dubbingPlaybackActive=it})
+                    onDubbingPlaybackChange={dubbingPlaybackActive=it},
+                    geminiEnabled=geminiEnabled,
+                    onGeminiToggle={geminiEnabled=it; if (it) offlineDub=false},
+                    onGeminiStateChange={configured, enabled, message ->
+                        geminiConfigured=configured
+                        geminiEnabled=enabled
+                        geminiStatus=message
+                    })
             }
         }
         if (showSaveDialog) {
@@ -450,7 +493,9 @@ private fun SafaTvMainApp() {
     savedPlaylists:List<SavedPlaylist>, onLoadPlaylist:(SavedPlaylist)->Unit, onDeletePlaylist:(SavedPlaylist)->Unit,
     categories:List<String>, selectedCategory:String, onSelectCategory:(String)->Unit,
     onAddCategory:(String)->Unit, onDeleteCategory:(String)->Unit,
-    volume:Float, onVolumeChange:(Float)->Unit, onDubbingPlaybackChange:(Boolean)->Unit
+    volume:Float, onVolumeChange:(Float)->Unit, onDubbingPlaybackChange:(Boolean)->Unit,
+    geminiEnabled:Boolean, onGeminiToggle:(Boolean)->Unit,
+    onGeminiStateChange:(Boolean, Boolean, String)->Unit
 ) {
     var newCategory by remember { mutableStateOf("") }
     Column(modifier.fillMaxSize().shadow(18.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Color(0xEEDCCBFF), Color(0xDD65419C), Color(0xEE1A0B32))))
@@ -504,7 +549,7 @@ private fun SafaTvMainApp() {
                 Divider(color=Gold.copy(alpha=.6f))
                 Text("اتصال دوبله و زبان",color=Gold,fontWeight=FontWeight.Bold)
                 Row(verticalAlignment=Alignment.CenterVertically) {
-                    Text("اتصال دوبله آفلاین با تشخیص گفتار از میکروفون",color=Gold,modifier=Modifier.weight(1f), fontSize=13.sp)
+                    Text("دوبله آفلاین از صدای داخلی شبکه",color=Gold,modifier=Modifier.weight(1f), fontSize=13.sp)
                     Switch(checked=offline,onCheckedChange=onOffline)
                 }
                 Text("زبان خروجی دوبله: فارسی", color=Gold, fontSize=13.sp)
@@ -514,7 +559,14 @@ private fun SafaTvMainApp() {
             run {
                 Divider(color=Gold.copy(alpha=.6f))
                 Text("موتورهای آفلاین، تشخیص گفتار و دانلود زبان‌ها",color=Gold,fontWeight=FontWeight.Bold)
-                OfflineLanguageTools(offlineDub = offline, onOfflineDubChange = onOffline, onDubbingPlaybackChange = onDubbingPlaybackChange)
+                OfflineLanguageTools(
+                    offlineDub = offline,
+                    onOfflineDubChange = onOffline,
+                    onDubbingPlaybackChange = onDubbingPlaybackChange,
+                    geminiEnabled = geminiEnabled,
+                    onGeminiToggle = onGeminiToggle,
+                    onGeminiStateChange = onGeminiStateChange
+                )
             }
         }
     }

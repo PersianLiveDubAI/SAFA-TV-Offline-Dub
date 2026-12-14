@@ -1,0 +1,138 @@
+package com.safatv.offlinedub
+
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.util.Base64
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Gemini Live speech-to-speech session. Input is PCM16 mono/16 kHz; output is PCM16 mono/24 kHz. */
+class GeminiLiveDubbing(
+    private val apiKey: String,
+    private val onStatus: (String) -> Unit,
+    private val onTranscript: (String) -> Unit = {}
+) {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .build()
+    private val ready = CompletableDeferred<Unit>()
+    private val closed = AtomicBoolean(false)
+    private val audioWriter = Executors.newSingleThreadExecutor()
+    @Volatile private var socket: WebSocket? = null
+    @Volatile private var outputTrack: AudioTrack? = null
+
+    suspend fun connect() = withContext(Dispatchers.IO) {
+        check(apiKey.isNotBlank()) { "کلید Gemini وارد نشده است." }
+        val request = Request.Builder()
+            .url("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey")
+            .build()
+        socket = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                onStatus("ارتباط WebSocket برقرار شد؛ در حال آماده‌سازی موتور Gemini Live…")
+                val setup = JSONObject().put("setup", JSONObject()
+                    .put("model", "models/gemini-3.8-live")
+                    .put("generationConfig", JSONObject()
+                        .put("responseModalities", JSONArray().put("AUDIO"))
+                        .put("speechConfig", JSONObject().put("voiceConfig", JSONObject()
+                            .put("prebuiltVoiceConfig", JSONObject().put("voiceName", "Kore")))))
+                    .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text",
+                        "You are a professional live TV dubbing engine. Listen to the incoming television audio in any language. Translate all spoken dialogue into natural, concise Persian (Farsi) and speak ONLY the Persian translation. Do not answer the speakers, do not converse, do not summarize, do not add commentary, and do not repeat the original language. Preserve meaning, names and timing. Ignore non-speech sounds unless they are essential to understanding the dialogue.")))))
+                webSocket.send(setup.toString())
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                runCatching {
+                    val root = JSONObject(text)
+                    if (root.has("setupComplete")) {
+                        if (!ready.isCompleted) ready.complete(Unit)
+                        onStatus("Gemini Live متصل است؛ دوبله زنده آماده دریافت صدای شبکه است.")
+                    }
+                    val server = root.optJSONObject("serverContent")
+                    val transcript = server?.optJSONObject("outputTranscription")?.optString("text").orEmpty()
+                    if (transcript.isNotBlank()) onTranscript(transcript)
+                    val parts = server?.optJSONObject("modelTurn")?.optJSONArray("parts")
+                    if (parts != null) for (i in 0 until parts.length()) {
+                        val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
+                        val mime = inline.optString("mimeType")
+                        val encoded = inline.optString("data")
+                        if (encoded.isNotBlank() && mime.startsWith("audio/pcm")) playPcm(Base64.decode(encoded, Base64.DEFAULT))
+                    }
+                    root.optJSONObject("goAway")?.let { onStatus("Gemini Live در حال بستن نشست است؛ اتصال را دوباره برقرار کنید.") }
+                }.onFailure { onStatus("پاسخ Gemini Live قابل پردازش نبود: ${it.message}") }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (!ready.isCompleted) ready.completeExceptionally(IllegalStateException(
+                    "اتصال Gemini Live ناموفق بود${response?.code?.let { " ($it)" } ?: ""}: ${t.localizedMessage ?: "خطای شبکه یا API"}"))
+                onStatus("اتصال Gemini Live ناموفق بود: ${t.localizedMessage ?: "خطای شبکه/API"}")
+            }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (!ready.isCompleted) ready.completeExceptionally(IllegalStateException("Gemini Live اتصال را بست: $reason"))
+                onStatus("اتصال Gemini Live بسته شد.")
+            }
+        })
+        withTimeout(20_000) { ready.await() }
+    }
+
+    fun sendAudio(samples16k: ShortArray) {
+        if (closed.get() || samples16k.isEmpty()) return
+        val bytes = ByteArray(samples16k.size * 2)
+        for (i in samples16k.indices) {
+            val value = samples16k[i].toInt()
+            bytes[i * 2] = value.toByte()
+            bytes[i * 2 + 1] = (value shr 8).toByte()
+        }
+        val audio = JSONObject().put("mimeType", "audio/pcm;rate=16000")
+            .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+        socket?.send(JSONObject().put("realtimeInput", JSONObject()
+            .put("mediaChunks", JSONArray().put(audio))).toString())
+    }
+
+    @Synchronized private fun playPcm(bytes: ByteArray) {
+        if (closed.get() || bytes.isEmpty()) return
+        val track = outputTrack ?: run {
+            val min = AudioTrack.getMinBufferSize(24000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            AudioTrack.Builder()
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .setAudioFormat(AudioFormat.Builder().setSampleRate(24000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+                .setBufferSizeInBytes(maxOf(min, 24000 * 2 / 2))
+                .setTransferMode(AudioTrack.MODE_STREAM).build().also { it.play(); outputTrack = it }
+        }
+        // Keep network callbacks non-blocking while preserving every returned PCM byte in order.
+        audioWriter.execute {
+            var offset = 0
+            while (!closed.get() && offset < bytes.size) {
+                val written = track.write(bytes, offset, bytes.size - offset, AudioTrack.WRITE_BLOCKING)
+                if (written <= 0) break
+                offset += written
+            }
+        }
+    }
+
+    fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        socket?.close(1000, "User disabled Gemini Live")
+        audioWriter.shutdownNow()
+        runCatching { outputTrack?.pause(); outputTrack?.flush(); outputTrack?.release() }
+        outputTrack = null
+        client.dispatcher.executorService.shutdown()
+        client.connectionPool.evictAll()
+    }
+}

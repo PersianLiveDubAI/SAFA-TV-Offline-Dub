@@ -1,18 +1,9 @@
 package com.safatv.offlinedub
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
-import android.media.AudioRecord
 import android.media.AudioTrack
-import android.media.MediaRecorder
-import android.media.audiofx.AcousticEchoCanceler
-import android.media.audiofx.NoiseSuppressor
-import android.media.audiofx.AutomaticGainControl
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -28,7 +19,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.common.model.RemoteModelManager
 import com.google.mlkit.nl.translate.TranslateRemoteModel
@@ -47,9 +37,12 @@ import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.tasks.await
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
@@ -77,7 +70,14 @@ private const val PERSIAN_TTS_DIR = "vits-piper-fa_IR-gyro-medium"
 private data class SpeechLanguage(val title: String, val translateCode: String, val whisperCode: String)
 
 @Composable
-fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> Unit, onDubbingPlaybackChange: (Boolean) -> Unit = {}) {
+fun OfflineLanguageTools(
+    offlineDub: Boolean,
+    onOfflineDubChange: (Boolean) -> Unit,
+    onDubbingPlaybackChange: (Boolean) -> Unit = {},
+    geminiEnabled: Boolean = false,
+    onGeminiToggle: (Boolean) -> Unit = {},
+    onGeminiStateChange: (Boolean, Boolean, String) -> Unit = { _, _, _ -> }
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val languages = remember {
@@ -99,7 +99,10 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
     var geminiKey by remember { mutableStateOf("") }
     var geminiKeyInput by remember { mutableStateOf("") }
     var geminiKeyStatus by remember { mutableStateOf("کلید Gemini تنظیم نشده؛ ترجمه آفلاین فعال می‌ماند.") }
-    var useGemini by remember { mutableStateOf(true) }
+    var useGemini by remember { mutableStateOf(false) }
+    var testingGemini by remember { mutableStateOf(false) }
+    var liveSession by remember { mutableStateOf<GeminiLiveDubbing?>(null) }
+    val liveAudioListener: (ShortArray) -> Unit = remember { { samples -> liveSession?.sendAudio(samples) } }
     var status by remember { mutableStateOf("ابتدا مدل تشخیص و صدای فارسی را دانلود کنید.") }
     var speechStatus by remember { mutableStateOf("مدل Whisper چندزبانه هنوز نصب نشده است.") }
     var voiceStatus by remember { mutableStateOf("صدای فارسی Piper هنوز نصب نشده است.") }
@@ -120,10 +123,73 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
     fun whisperFilesDir(): File = File(context.filesDir, WHISPER_DIR)
     fun voiceFilesDir(): File = File(context.filesDir, PERSIAN_TTS_DIR)
 
+    LaunchedEffect(geminiEnabled, geminiKey) {
+        if (geminiKey.isNotBlank()) {
+            useGemini = geminiEnabled
+            context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean("enabled", geminiEnabled).commit()
+        } else {
+            useGemini = false
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            PlayerAudioTap.removeListener(liveAudioListener)
+            liveSession?.close()
+            liveSession = null
+        }
+    }
+
+    LaunchedEffect(geminiEnabled, geminiKey) {
+        PlayerAudioTap.removeListener(liveAudioListener)
+        liveSession?.close()
+        liveSession = null
+        if (!geminiEnabled || geminiKey.isBlank()) {
+            if (geminiKey.isNotBlank()) {
+                geminiKeyStatus = "کلید ذخیره است؛ Gemini Live خاموش است."
+                onGeminiStateChange(true, false, geminiKeyStatus)
+            }
+            return@LaunchedEffect
+        }
+        val session = GeminiLiveDubbing(
+            apiKey = geminiKey,
+            onStatus = { message ->
+                geminiKeyStatus = message
+                val stopped = message.contains("ناموفق") || message.contains("بسته شد") || message.contains("بستن نشست")
+                if (stopped) onGeminiToggle(false)
+                onGeminiStateChange(geminiKey.isNotBlank(), !stopped, message)
+                status = message
+            },
+            onTranscript = { transcript -> recognizedText = transcript }
+        )
+        try {
+            geminiKeyStatus = "در حال اتصال به Gemini Live و آماده‌سازی دوبله زنده…"
+            onGeminiStateChange(true, true, geminiKeyStatus)
+            session.connect()
+            liveSession = session
+            PlayerAudioTap.addListener(liveAudioListener)
+            geminiKeyStatus = "Gemini Live متصل است؛ صدای شبکه مستقیماً برای دوبله ارسال می‌شود."
+            onGeminiStateChange(true, true, geminiKeyStatus)
+        } catch (cancelled: CancellationException) {
+            session.close()
+            throw cancelled
+        } catch (e: Exception) {
+            session.close()
+            geminiKeyStatus = "اتصال Gemini Live ناموفق: ${e.localizedMessage ?: "خطای شبکه یا API"}"
+            useGemini = false
+            onGeminiToggle(false)
+            onGeminiStateChange(geminiKey.isNotBlank(), false, geminiKeyStatus)
+        }
+    }
+
     LaunchedEffect(Unit) {
         geminiKey = runCatching { loadGeminiApiKey(context) }.getOrDefault("")
-        useGemini = geminiKey.isNotBlank()
-        geminiKeyStatus = if (geminiKey.isNotBlank()) "کلید Gemini موجود است؛ ترجمه آنلاین هنگام اتصال دوبله به‌صورت خودکار انتخاب می‌شود." else "کلید Gemini تنظیم نشده؛ ترجمه آفلاین فعال می‌ماند."
+        useGemini = geminiKey.isNotBlank() &&
+            context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).getBoolean("enabled", true)
+        onGeminiToggle(useGemini)
+        geminiKeyStatus = if (geminiKey.isNotBlank() && useGemini) "کلید بازیابی شد؛ اتصال Gemini Live خودکار آغاز می‌شود…" else if (geminiKey.isNotBlank()) "کلید بازیابی شد؛ Gemini Live خاموش است." else "کلید Gemini تنظیم نشده؛ حالت آفلاین در دسترس است."
+        onGeminiStateChange(geminiKey.isNotBlank(), useGemini, geminiKeyStatus)
         val w = whisperFilesDir()
         if (File(w, "tiny-encoder.int8.onnx").length() > 10_000_000 && File(w, "tiny-decoder.int8.onnx").length() > 80_000_000 && File(w, "tiny-tokens.txt").length() > 700_000) {
             modelReady = true
@@ -146,13 +212,11 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
     }
 
     fun stopEngines() {
+        // The loop owns and releases its native Sherpa handles in its finally block.
+        // Releasing them here could race the recognition worker while it is decoding.
         loopJob?.cancel()
         loopJob = null
         listening = false
-        try { recognizer?.release() } catch (_: Exception) { }
-        recognizer = null
-        try { tts?.release() } catch (_: Exception) { }
-        tts = null
     }
 
     DisposableEffect(context) {
@@ -245,31 +309,6 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
         }
     }
 
-    suspend fun translateWithGemini(sourceText: String, language: SpeechLanguage, apiKey: String): String = withContext(Dispatchers.IO) {
-        val prompt = "Translate the following ${language.title} speech into natural, concise Persian (Farsi) for live dubbing. Return only the Persian translation, with no explanation, labels, or quotation marks. Preserve names and meaning.\n\n$sourceText"
-        val body = org.json.JSONObject().put("contents", org.json.JSONArray().put(
-            org.json.JSONObject().put("parts", org.json.JSONArray().put(org.json.JSONObject().put("text", prompt)))
-        )).put("generationConfig", org.json.JSONObject().put("maxOutputTokens", 384))
-        val connection = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent").openConnection() as HttpURLConnection
-        try {
-            connection.requestMethod = "POST"; connection.connectTimeout = 9000; connection.readTimeout = 15000
-            connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            connection.setRequestProperty("x-goog-api-key", apiKey)
-            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            val code = connection.responseCode
-            val response = (if (code in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) {
-                val detail = runCatching { org.json.JSONObject(response).optJSONObject("error")?.optString("message") }.getOrNull().orEmpty()
-                throw IllegalStateException("خطای Gemini ($code): ${detail.ifBlank { "کلید یا دسترسی API را بررسی کنید." }}")
-            }
-            val parts = org.json.JSONObject(response).optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-                ?: throw IllegalStateException("Gemini پاسخی برنگرداند.")
-            val result = (0 until parts.length()).mapNotNull { parts.optJSONObject(it)?.optString("text") }.joinToString(" ").trim()
-            result.ifBlank { throw IllegalStateException("متن ترجمه Gemini خالی است.") }
-        } finally { connection.disconnect() }
-    }
-
     suspend fun translateOffline(sourceText: String, language: SpeechLanguage): String {
         val translator = Translation.getClient(TranslatorOptions.Builder()
             .setSourceLanguage(language.translateCode)
@@ -288,25 +327,8 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
     suspend fun translateAndSpeak(sourceText: String, language: SpeechLanguage) {
         if (sourceText.isBlank()) return
         recognizedText = sourceText
-        val translated = when {
-            language.translateCode == TranslateLanguage.PERSIAN -> sourceText
-            useGemini && geminiKey.isNotBlank() -> {
-                try {
-                    val result = translateWithGemini(sourceText, language, geminiKey)
-                    geminiKeyStatus = "Gemini آنلاین فعال است؛ ترجمه با کلید شخصی انجام شد."
-                    result
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (onlineError: Exception) {
-                    geminiKeyStatus = "Gemini در دسترس نبود؛ تلاش برای ترجمه آفلاین: ${onlineError.localizedMessage ?: "خطای شبکه/API"}"
-                    try { translateOffline(sourceText, language) }
-                    catch (offlineError: Exception) {
-                        throw IllegalStateException("ترجمه Gemini ناموفق بود و مدل آفلاین هم آماده نیست. ${offlineError.localizedMessage ?: "مدل ترجمه را نصب کنید."}", onlineError)
-                    }
-                }
-            }
-            else -> translateOffline(sourceText, language)
-        }
+        val translated = if (language.translateCode == TranslateLanguage.PERSIAN) sourceText
+            else translateOffline(sourceText, language)
         translatedText = translated
         status = "ترجمه انجام شد؛ صدای فارسی در حال پخش است."
         onDubbingPlaybackChange(true)
@@ -343,70 +365,72 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
     }
 
 
-    suspend fun startOfflineLoop(language: SpeechLanguage) {
-        val permission = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
-        check(permission == PackageManager.PERMISSION_GRANTED) { "مجوز میکروفون لازم است." }
+    suspend fun startOfflineLoop(language: SpeechLanguage) = coroutineScope {
         val (newRecognizer, newTts) = loadEngines(language)
         recognizer = newRecognizer
         tts = newTts
-        speechStatus = "Whisper آفلاین فعال است (${language.title})."
+        speechStatus = "Whisper آفلاین فعال است (${language.title})؛ ورودی از صدای خود پخش‌کننده است."
         voiceStatus = "Piper/Gyro فارسی فعال است."
         listening = true
-        status = "شنود هوشمند فعال است؛ گفتار با مکث کوتاه پردازش می‌شود."
+        status = "شنود صدای داخلی ExoPlayer فعال است؛ ضبط در زمان پردازش متوقف نمی‌شود."
 
-        val minBytes = AudioRecord.getMinBufferSize(
-            SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
-        )
-        check(minBytes > 0) { "گوشی نرخ نمونه‌برداری ۱۶ کیلوهرتز را پشتیبانی نمی‌کند." }
-        val recorder = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            maxOf(minBytes * 3, SAMPLE_RATE * 3)
-        )
-        check(recorder.state == AudioRecord.STATE_INITIALIZED) { "راه‌اندازی میکروفون ناموفق بود." }
+        val audioChunks = Channel<ShortArray>(capacity = 128)
+        val phraseQueue = Channel<FloatArray>(capacity = 12)
+        val tapListener: (ShortArray) -> Unit = { samples ->
+            // Never block ExoPlayer's audio thread. If the CPU falls behind, drop this chunk.
+            audioChunks.trySend(samples.copyOf())
+        }
+        PlayerAudioTap.addListener(tapListener)
 
-        // Use the platform's speech-processing effects when the device exposes them.
-        val aec = runCatching { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true } else null }.getOrNull()
-        val ns = runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true } else null }.getOrNull()
-        val agc = runCatching { if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(recorder.audioSessionId)?.apply { enabled = true } else null }.getOrNull()
+        val worker = launch(Dispatchers.Default) {
+            for (audio in phraseQueue) {
+                processing = true
+                try {
+                    val stream = newRecognizer.createStream()
+                    try {
+                        stream.acceptWaveform(audio, SAMPLE_RATE)
+                        newRecognizer.decode(stream)
+                        val text = newRecognizer.getResult(stream).text.trim()
+                        if (text.isNotBlank()) translateAndSpeak(text, language)
+                    } finally { stream.release() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    status = "خطای پردازش آفلاین: ${e.localizedMessage ?: "نامشخص"}"
+                } finally { processing = false }
+            }
+        }
 
-        val shortBuffer = ShortArray(1024) // 64 ms at 16 kHz for finer phrase boundaries.
         val phrase = ArrayList<Float>(SAMPLE_RATE * 6)
-        val preRoll = FloatArray(SAMPLE_RATE * 24 / 100) // retain 240 ms before speech onset
+        val preRoll = FloatArray(SAMPLE_RATE * 24 / 100)
         var preWrite = 0
         var preCount = 0
         var quietSamples = 0
         var speechSamples = 0
         var speechSeen = false
         var noiseFloor = 0.0022f
-        val endSilenceSamples = (SAMPLE_RATE * 0.48f).toInt() // 480 ms target; VAD reads in 64 ms blocks.
+        val endSilenceSamples = (SAMPLE_RATE * 0.48f).toInt()
         val maxPhraseSamples = SAMPLE_RATE * 6
 
         try {
-            recorder.startRecording()
-            while (true) {
+            while (offlineDub) {
                 currentCoroutineContext().ensureActive()
-                val count = recorder.read(shortBuffer, 0, shortBuffer.size, AudioRecord.READ_BLOCKING)
-                currentCoroutineContext().ensureActive()
-                if (count <= 0) continue
-
+                val chunk = audioChunks.receive()
+                if (chunk.isEmpty()) continue
                 var energy = 0.0
-                for (i in 0 until count) {
-                    val sample = shortBuffer[i].toFloat() / 32768.0f
-                    energy += sample * sample
+                for (sample in chunk) {
+                    val value = sample.toFloat() / 32768.0f
+                    energy += value * value
                 }
-                val rms = kotlin.math.sqrt(energy / count).toFloat()
+                val rms = kotlin.math.sqrt(energy / chunk.size).toFloat()
                 val threshold = maxOf(0.0024f, noiseFloor * 2.15f)
                 val voiced = rms > threshold
 
                 if (!speechSeen) {
                     if (!voiced) {
-                        // Slowly follow changing room noise, but never let the threshold run away.
                         noiseFloor = (noiseFloor * 0.94f + rms * 0.06f).coerceIn(0.0006f, 0.009f)
-                        for (i in 0 until count) {
-                            preRoll[preWrite] = shortBuffer[i].toFloat() / 32768.0f
+                        for (sample in chunk) {
+                            preRoll[preWrite] = sample.toFloat() / 32768.0f
                             preWrite = (preWrite + 1) % preRoll.size
                             if (preCount < preRoll.size) preCount++
                         }
@@ -415,73 +439,48 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
                         quietSamples = 0
                         speechSamples = 0
                         phrase.clear()
-                        // Copy the complete 240 ms pre-roll before appending the current speech block.
                         val startAt = if (preCount == preRoll.size) preWrite else 0
                         repeat(preCount) { n -> phrase.add(preRoll[(startAt + n) % preRoll.size]) }
                     }
                 }
 
                 if (speechSeen) {
-                    for (i in 0 until count) phrase.add(shortBuffer[i].toFloat() / 32768.0f)
-                    if (voiced) {
-                        speechSamples += count
-                        quietSamples = 0
-                    } else {
-                        quietSamples += count
-                    }
+                    for (sample in chunk) phrase.add(sample.toFloat() / 32768.0f)
+                    if (voiced) { speechSamples += chunk.size; quietSamples = 0 }
+                    else quietSamples += chunk.size
                 }
 
                 val endBySilence = speechSeen && speechSamples >= SAMPLE_RATE / 3 && quietSamples >= endSilenceSamples
                 val endByLength = speechSeen && phrase.size >= maxPhraseSamples
                 if (endBySilence || endByLength) {
-                    currentCoroutineContext().ensureActive()
-                    // Trim the trailing silence that otherwise makes Whisper slower and less stable.
-                    val trim = minOf(quietSamples, phrase.size)
+                    val trim = if (endBySilence) minOf(quietSamples, phrase.size) else 0
                     val usable = (phrase.size - trim).coerceAtLeast(SAMPLE_RATE / 4)
-                    val rawAudio = FloatArray(usable) { phrase[it] }
-                    val audio = enhanceSpeechAudio(rawAudio)
+                    val raw = FloatArray(usable) { phrase[it] }
+                    val enhanced = enhanceSpeechAudio(raw)
+                    if (phraseQueue.trySend(enhanced).isFailure) {
+                        status = "پردازشگر آفلاین عقب افتاده؛ بخشی از گفتار برای جلوگیری از تأخیر حذف شد."
+                    }
                     phrase.clear()
                     speechSeen = false
                     quietSamples = 0
                     speechSamples = 0
                     preCount = 0
                     preWrite = 0
-
-                    processing = true
-                    listening = false
-                    status = "در حال تشخیص و ترجمه گفتار…"
-                    // Avoid feeding the generated Persian voice back into the microphone.
-                    recorder.stop()
-                    try {
-                        val stream = newRecognizer.createStream()
-                        try {
-                            stream.acceptWaveform(audio, SAMPLE_RATE)
-                            newRecognizer.decode(stream)
-                            val text = newRecognizer.getResult(stream).text.trim()
-                            if (text.isNotBlank()) {
-                                translateAndSpeak(text, language)
-                            } else {
-                                status = "گفتار واضحی تشخیص داده نشد؛ دوباره صحبت کنید."
-                            }
-                        } finally { stream.release() }
-                    } catch (e: Exception) {
-                        status = "خطای پردازش گفتار: ${e.localizedMessage ?: "نامشخص"}"
-                    } finally {
-                        processing = false
-                        currentCoroutineContext().ensureActive()
-                        recorder.startRecording()
-                        listening = true
-                        if (!offlineDub) break
-                        status = "آماده دریافت گفتار بعدی."
-                    }
+                    status = "گفتار دریافت شد؛ تشخیص، ترجمه و صداسازی در پس‌زمینه ادامه دارد."
                 }
             }
         } finally {
-            try { recorder.stop() } catch (_: Exception) { }
-            recorder.release()
-            runCatching { aec?.release() }
-            runCatching { ns?.release() }
-            runCatching { agc?.release() }
+            PlayerAudioTap.removeListener(tapListener)
+            audioChunks.close()
+            phraseQueue.close()
+            worker.cancel()
+            withContext(NonCancellable) { worker.join() }
+            listening = false
+            processing = false
+            try { newRecognizer.release() } catch (_: Exception) { }
+            try { newTts.release() } catch (_: Exception) { }
+            if (recognizer === newRecognizer) recognizer = null
+            if (tts === newTts) tts = null
         }
     }
 
@@ -548,10 +547,6 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
         archive.delete(); staging.deleteRecursively()
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) onOfflineDubChange(true) else status = "مجوز میکروفون داده نشد."
-    }
-
     LaunchedEffect(offlineDub, selected, modelReady, voiceReady) {
         if (!offlineDub) {
             stopEngines()
@@ -560,11 +555,6 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
         }
         if (!modelReady || !voiceReady) {
             status = "برای شروع، ابتدا مدل تشخیص و صدای فارسی را دانلود کنید."
-            onOfflineDubChange(false)
-            return@LaunchedEffect
-        }
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             onOfflineDubChange(false)
             return@LaunchedEffect
         }
@@ -589,34 +579,67 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
             Button(onClick = {
                 val candidate = geminiKeyInput.trim()
                 if (candidate.isBlank()) geminiKeyStatus = "ابتدا کلید API را وارد کنید."
-                else runCatching { saveGeminiApiKey(context, candidate); geminiKey = candidate; useGemini = true; geminiKeyInput = ""; geminiKeyStatus = "کلید رمزگذاری و ذخیره شد؛ Gemini برای ترجمه دوبله به‌صورت خودکار فعال است." }
-                    .onFailure { geminiKeyStatus = "ذخیره کلید ناموفق بود: ${it.localizedMessage}" }
+                else runCatching {
+                    saveGeminiApiKey(context, candidate)
+                    context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).edit().putBoolean("enabled", true).commit()
+                    geminiKey = candidate; useGemini = true; onGeminiToggle(true); geminiKeyInput = ""
+                    geminiKeyStatus = "کلید رمزگذاری و ذخیره شد؛ اتصال Gemini Live خودکار آغاز می‌شود."
+                    onGeminiStateChange(true, true, geminiKeyStatus)
+                }.onFailure { geminiKeyStatus = "ذخیره کلید ناموفق بود: ${it.localizedMessage}"; onGeminiStateChange(geminiKey.isNotBlank(), useGemini, geminiKeyStatus) }
             }) { Text("ذخیره کلید") }
             OutlinedButton(onClick = {
-                runCatching { clearGeminiApiKey(context); geminiKey = ""; geminiKeyInput = ""; useGemini = false; geminiKeyStatus = "کلید حذف شد؛ ترجمه آفلاین فعال است." }
-                    .onFailure { geminiKeyStatus = "حذف کلید ناموفق بود." }
+                runCatching { clearGeminiApiKey(context); geminiKey = ""; geminiKeyInput = ""; useGemini = false; onGeminiToggle(false); geminiKeyStatus = "کلید حذف شد؛ حالت آفلاین در دسترس است."; onGeminiStateChange(false, false, geminiKeyStatus) }
+                    .onFailure { geminiKeyStatus = "حذف کلید ناموفق بود."; onGeminiStateChange(geminiKey.isNotBlank(), useGemini, geminiKeyStatus) }
             }, enabled = geminiKey.isNotBlank()) { Text("حذف کلید") }
         }
+        OutlinedButton(
+            onClick = {
+                if (geminiKey.isBlank()) {
+                    geminiKeyStatus = "ابتدا کلید API را ذخیره کنید."
+                    onGeminiStateChange(false, false, geminiKeyStatus)
+                } else {
+                    scope.launch {
+                        testingGemini = true
+                        geminiKeyStatus = "در حال آزمایش ارتباط واقعی با Gemini…"
+                        onGeminiStateChange(true, useGemini, geminiKeyStatus)
+                        try {
+                            val probe = GeminiLiveDubbing(geminiKey, onStatus = { })
+                            try { probe.connect() } finally { probe.close() }
+                            geminiKeyStatus = "اتصال به Gemini Live موفق است؛ نشست آزمایشی برقرار شد."
+                            status = "Gemini Live آماده دریافت صدای شبکه است."
+                        } catch (e: Exception) {
+                            geminiKeyStatus = "اتصال Gemini ناموفق: ${e.localizedMessage ?: "خطای ناشناخته"}"
+                        } finally {
+                            testingGemini = false
+                            onGeminiStateChange(geminiKey.isNotBlank(), useGemini, geminiKeyStatus)
+                        }
+                    }
+                }
+            },
+            enabled = geminiKey.isNotBlank() && !testingGemini
+        ) { Text(if (testingGemini) "در حال آزمایش…" else "آزمایش اتصال Gemini") }
         Text(geminiKeyStatus, color = OfflineSoft, fontSize = 12.sp)
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text("ترجمه خودکار با Gemini (نیازمند اینترنت)", color = OfflineSoft, modifier = Modifier.weight(1f), fontSize = 13.sp)
-            Switch(checked = useGemini, onCheckedChange = { useGemini = it }, enabled = geminiKey.isNotBlank())
+            Text("اتصال دوبله زنده Gemini Live (نیازمند اینترنت)", color = OfflineSoft, modifier = Modifier.weight(1f), fontSize = 13.sp)
+            Switch(checked = useGemini, onCheckedChange = {
+                useGemini = it
+                context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).edit().putBoolean("enabled", it).commit()
+                onGeminiToggle(it)
+                geminiKeyStatus = if (it) "Gemini Live انتخاب شد؛ در حال اتصال به موتور گفتار زنده…" else "Gemini Live خاموش است؛ موتور آفلاین مستقل است."
+                onGeminiStateChange(geminiKey.isNotBlank(), useGemini, geminiKeyStatus)
+            }, enabled = geminiKey.isNotBlank())
         }
         Text("هر کاربر باید کلید API خودش را وارد کند؛ کلید داخل APK قرار ندارد و فقط روی همین دستگاه ذخیره می‌شود.", color = OfflineSoft, fontSize = 11.sp)
-        Text("تشخیص گفتار و ترجمه/صداسازی آفلاین", color = OfflineGold, fontSize = 16.sp)
-        Text("با ذخیره کلید شخصی، Gemini به‌صورت خودکار برای ترجمه هنگام اتصال دوبله استفاده می‌شود؛ اگر اینترنت یا Gemini قطع باشد، برنامه به ترجمه آفلاین نصب‌شده برمی‌گردد. تشخیص Whisper و صداسازی فارسی Piper/Gyro روی دستگاه انجام می‌شود. ورودی فعلی از میکروفون است، نه صدای داخلی پخش‌کننده.", color = OfflineSoft, fontSize = 14.sp)
+        Text("موتورهای دوبله زنده و آفلاین", color = OfflineGold, fontSize = 16.sp)
+        Text("حالت آفلاین: صدای رمزگشایی‌شده شبکه مستقیماً از مسیر صوتی ExoPlayer دریافت می‌شود؛ Whisper گفتار را تشخیص می‌دهد، ML Kit آن را به فارسی ترجمه می‌کند و Piper/Gyro صدای فارسی می‌سازد. دریافت صدا هنگام پردازش ادامه دارد؛ اگر گوشی از پردازش عقب بماند، صف محدود برای جلوگیری از افزایش تأخیر ممکن است قطعه‌ای را حذف کند.", color = OfflineSoft, fontSize = 14.sp)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             items(languages) { item ->
                 FilterChip(selected = selected == item, onClick = { selected = item }, label = { Text(item.title, fontSize = 14.sp) })
             }
         }
-        Button(onClick = {
-            if (offlineDub) onOfflineDubChange(false)
-            else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) onOfflineDubChange(true)
-            else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }, modifier = Modifier.fillMaxWidth()) {
-            if (offlineDub) Icon(Icons.Default.Stop, null) else Icon(Icons.Default.Mic, null)
-            Spacer(Modifier.width(7.dp)); Text(if (offlineDub) "قطع دوبله آفلاین" else "اتصال دوبله آفلاین")
+        Button(onClick = { onOfflineDubChange(!offlineDub) }, modifier = Modifier.fillMaxWidth()) {
+            if (offlineDub) Icon(Icons.Default.Stop, null) else Icon(Icons.Default.VolumeUp, null)
+            Spacer(Modifier.width(7.dp)); Text(if (offlineDub) "قطع دوبله آفلاین" else "شروع دوبله آفلاین از صدای شبکه")
         }
         Text(speechStatus, color = OfflineSoft, fontSize = 14.sp)
         Text(voiceStatus, color = OfflineSoft, fontSize = 14.sp)
@@ -868,19 +891,31 @@ private fun saveGeminiApiKey(context: Context, apiKey: String) {
     val cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.ENCRYPT_MODE, getGeminiEncryptionKey())
     val encrypted = Base64.encodeToString(cipher.doFinal(apiKey.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
     val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
-    context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).edit().putString("ciphertext", encrypted).putString("iv", iv).apply()
+    val saved = context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).edit()
+        .putString("ciphertext", encrypted).putString("iv", iv).commit()
+    check(saved) { "ذخیره‌سازی در حافظه دستگاه انجام نشد." }
+    val verify = loadGeminiApiKey(context)
+    check(verify == apiKey) { "کلید پس از ذخیره قابل بازیابی نیست." }
 }
 
 private fun loadGeminiApiKey(context: Context): String {
     val prefs = context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE)
     val encrypted = prefs.getString("ciphertext", null) ?: return ""
-    val iv = Base64.decode(prefs.getString("iv", ""), Base64.NO_WRAP)
-    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(Cipher.DECRYPT_MODE, getGeminiEncryptionKey(), GCMParameterSpec(128, iv))
-    return String(cipher.doFinal(Base64.decode(encrypted, Base64.NO_WRAP)), Charsets.UTF_8)
+    return try {
+        val ivText = prefs.getString("iv", null) ?: error("شناسه رمزگذاری کلید ناقص است.")
+        val iv = Base64.decode(ivText, Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, getGeminiEncryptionKey(), GCMParameterSpec(128, iv))
+        String(cipher.doFinal(Base64.decode(encrypted, Base64.NO_WRAP)), Charsets.UTF_8)
+    } catch (e: Exception) {
+        // A restored preferences file may outlive the Android Keystore key (backup/device migration).
+        prefs.edit().clear().commit()
+        runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(GEMINI_KEY_ALIAS) } }
+        ""
+    }
 }
 
 private fun clearGeminiApiKey(context: Context) {
-    context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+    context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).edit().clear().commit()
     runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(GEMINI_KEY_ALIAS) } }
 }
