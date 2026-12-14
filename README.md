@@ -1,3 +1,11 @@
+# SAFA-TV Offline Dub 0.7.2
+
+## Changes in 0.7.2
+- Corrected Gemini Live raw-WebSocket authentication to use the documented `?key=` query parameter for the Gemini Developer API.
+- Added URL-safe API-key encoding using OkHttp HttpUrl.
+- Captures the HTTP handshake response body and surfaces useful 401/403/404 diagnostics instead of only `Expected HTTP 101`.
+- Keeps connection failures as recoverable status errors; a failed handshake does not start live dubbing.
+
 # SAFA-TV Offline Dub 0.6.4
 
 ## Changes in 0.6.4
