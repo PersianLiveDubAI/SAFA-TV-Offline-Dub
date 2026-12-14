@@ -79,7 +79,9 @@ fun OfflineLanguageTools(
     geminiEnabled: Boolean = false,
     onGeminiToggle: (Boolean) -> Unit = {},
     onGeminiStateChange: (Boolean, Boolean, String) -> Unit = { _, _, _ -> },
-    onGeminiTranscript: (String) -> Unit = {}
+    onGeminiTranscript: (String, String) -> Unit = { _, _ -> },
+    onlineDubVolume: Float = 1f,
+    onlineVoiceName: String = "Kore"
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -145,7 +147,7 @@ fun OfflineLanguageTools(
         }
     }
 
-    LaunchedEffect(geminiEnabled, geminiKey) {
+    LaunchedEffect(geminiEnabled, geminiKey, onlineVoiceName) {
         PlayerAudioTap.removeListener(liveAudioListener)
         liveSession?.close()
         liveSession = null
@@ -168,12 +170,15 @@ fun OfflineLanguageTools(
                     status = message
                 }
             },
-            onTranscript = { transcript ->
+            onTranscript = { sourceTranscript, translatedTranscript ->
                 mainHandler.post {
-                    recognizedText = transcript
-                    onGeminiTranscript(transcript)
+                    if (sourceTranscript.isNotBlank()) recognizedText = sourceTranscript
+                    if (translatedTranscript.isNotBlank()) translatedText = translatedTranscript
+                    onGeminiTranscript(sourceTranscript, translatedTranscript)
                 }
-            }
+            },
+            voiceName = onlineVoiceName,
+            initialOutputVolume = onlineDubVolume
         )
         try {
             geminiKeyStatus = "در حال اتصال به Gemini Live و آماده‌سازی دوبله زنده…"
@@ -197,6 +202,8 @@ fun OfflineLanguageTools(
             onGeminiStateChange(geminiKey.isNotBlank(), false, geminiKeyStatus)
         }
     }
+
+    LaunchedEffect(onlineDubVolume) { liveSession?.setOutputVolume(onlineDubVolume) }
 
     LaunchedEffect(Unit) {
         try {

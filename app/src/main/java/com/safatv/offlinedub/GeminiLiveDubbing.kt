@@ -21,12 +21,14 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Gemini Live speech-to-speech session. Input is PCM16 mono/16 kHz; output is PCM16 mono/24 kHz.
- * The dedicated Live Translate preview is used for continuous Persian speech translation.
+ * Gemini 4 Live Translate returns Persian audio and synchronized source/translation transcripts.
  */
 class GeminiLiveDubbing(
     private val apiKey: String,
     private val onStatus: (String) -> Unit,
-    private val onTranscript: (String) -> Unit = {}
+    private val onTranscript: (String, String) -> Unit = { _, _ -> },
+    private val voiceName: String = "Kore",
+    initialOutputVolume: Float = 1f
 ) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -41,6 +43,7 @@ class GeminiLiveDubbing(
     @Volatile private var socket: WebSocket? = null
     @Volatile private var outputTrack: AudioTrack? = null
     @Volatile private var outputStarted = false
+    @Volatile private var outputVolume = initialOutputVolume.coerceIn(0f, 1f)
     private val inputFrame = ShortArray(1600) // 100 ms at 16 kHz
     private var inputFrameCount = 0
     private var outputBytesWritten = 0L
@@ -58,20 +61,16 @@ class GeminiLiveDubbing(
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 onStatus("ارتباط WebSocket برقرار شد؛ در حال آماده‌سازی موتور Gemini Live…")
                 val setup = JSONObject().put("setup", JSONObject()
-                    .put("model", "models/gemini-3.5-live-translate-preview")
-                    // Use the dedicated Live Translate model instead of a general
-                    // conversational Live model: translation target is explicitly Persian.
+                    .put("model", "models/gemini-4-live-translate")
+                    .put("inputAudioTranscription", JSONObject())
+                    .put("outputAudioTranscription", JSONObject())
                     .put("generationConfig", JSONObject()
                         .put("responseModalities", JSONArray().put("AUDIO"))
                         .put("translationConfig", JSONObject()
                             .put("targetLanguageCode", "fa")
-                            .put("echoTargetLanguage", true))
+                            .put("echoTargetLanguage", false))
                         .put("speechConfig", JSONObject().put("voiceConfig", JSONObject()
-                            .put("prebuiltVoiceConfig", JSONObject().put("voiceName", "Kore")))))
-                    .put("outputAudioTranscription", JSONObject())
-                    .put("inputAudioTranscription", JSONObject())
-                    .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text",
-                        "Translate the television speech into natural Persian (Farsi). Preserve names, numbers and meaning. Do not answer or converse with the speakers.")))))
+                            .put("prebuiltVoiceConfig", JSONObject().put("voiceName", voiceName))))))
                 webSocket.send(setup.toString())
             }
 
@@ -97,9 +96,15 @@ class GeminiLiveDubbing(
                     val server = root.optJSONObject("serverContent")
                     // Live API revisions may expose transcription at the top level or
                     // inside serverContent. Prefer the translated model-output transcript.
-                    val outputTranscript = root.optJSONObject("outputTranscription")?.optString("text")
-                        ?: server?.optJSONObject("outputTranscription")?.optString("text")
-                    if (!outputTranscript.isNullOrBlank()) onTranscript(outputTranscript)
+                    val inputTranscript = server?.optJSONObject("inputTranscription")?.optString("text").orEmpty()
+                    val outputTranscript = server?.optJSONObject("outputTranscription")?.optString("text")
+                        ?: root.optJSONObject("outputTranscription")?.optString("text").orEmpty()
+                    if (inputTranscript.isNotBlank() || outputTranscript.isNotBlank()) {
+                        onTranscript(inputTranscript, outputTranscript)
+                    }
+                    if (server?.optBoolean("interrupted", false) == true) {
+                        runCatching { outputTrack?.pause(); outputTrack?.flush(); outputStarted = false; outputBytesWritten = 0L }
+                    }
                     val parts = server?.optJSONObject("modelTurn")?.optJSONArray("parts")
                     if (parts != null) for (i in 0 until parts.length()) {
                         val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
@@ -159,6 +164,11 @@ class GeminiLiveDubbing(
         }
     }
 
+    fun setOutputVolume(value: Float) {
+        outputVolume = value.coerceIn(0f, 1f)
+        runCatching { outputTrack?.setVolume(outputVolume) }
+    }
+
     fun sendAudio(samples16k: ShortArray) {
         if (closed.get() || samples16k.isEmpty()) return
         val copy = samples16k.copyOf()
@@ -208,6 +218,7 @@ class GeminiLiveDubbing(
                 .setBufferSizeInBytes(maxOf(min * 4, 24000 * 2 * 2))
                 .setTransferMode(AudioTrack.MODE_STREAM).build().also {
                     check(it.state == AudioTrack.STATE_INITIALIZED) { "ساخت AudioTrack ناموفق بود." }
+                    it.setVolume(outputVolume)
                     outputTrack = it
                     outputStarted = false
                     outputBytesWritten = 0L
