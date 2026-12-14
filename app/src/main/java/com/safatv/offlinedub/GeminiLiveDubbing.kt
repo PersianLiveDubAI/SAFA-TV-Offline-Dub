@@ -50,6 +50,9 @@ class GeminiLiveDubbing(
                         .put("responseModalities", JSONArray().put("AUDIO"))
                         .put("speechConfig", JSONObject().put("voiceConfig", JSONObject()
                             .put("prebuiltVoiceConfig", JSONObject().put("voiceName", "Kore")))))
+                    // Enable the Persian text transcript that accompanies generated dubbing audio.
+                    .put("outputAudioTranscription", JSONObject())
+                    .put("inputAudioTranscription", JSONObject())
                     .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text",
                         "You are a professional live TV dubbing engine. Listen to the incoming television audio in any language. Translate all spoken dialogue into natural, concise Persian (Farsi) and speak ONLY the Persian translation. Do not answer the speakers, do not converse, do not summarize, do not add commentary, and do not repeat the original language. Preserve meaning, names and timing. Ignore non-speech sounds unless they are essential to understanding the dialogue.")))))
                 webSocket.send(setup.toString())
@@ -79,7 +82,12 @@ class GeminiLiveDubbing(
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (!ready.isCompleted) ready.completeExceptionally(IllegalStateException(
                     "اتصال Gemini Live ناموفق بود${response?.code?.let { " ($it)" } ?: ""}: ${t.localizedMessage ?: "خطای شبکه یا API"}"))
-                onStatus("اتصال Gemini Live ناموفق بود: ${t.localizedMessage ?: "خطای شبکه/API"}")
+                val detail = t.localizedMessage ?: "خطای شبکه/API"
+                val friendly = if (detail.contains("Unable to resolve host", ignoreCase = true) ||
+                    detail.contains("UnknownHost", ignoreCase = true)) {
+                    "DNS گوشی نتوانست سرور گوگل را پیدا کند؛ اینترنت، DNS خصوصی یا VPN را بررسی کنید. کلید API هنوز تأیید نشده است."
+                } else detail
+                onStatus("اتصال Gemini Live ناموفق بود: $friendly")
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (!ready.isCompleted) ready.completeExceptionally(IllegalStateException("Gemini Live اتصال را بست: $reason"))

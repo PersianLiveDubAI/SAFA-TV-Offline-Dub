@@ -76,7 +76,8 @@ fun OfflineLanguageTools(
     onDubbingPlaybackChange: (Boolean) -> Unit = {},
     geminiEnabled: Boolean = false,
     onGeminiToggle: (Boolean) -> Unit = {},
-    onGeminiStateChange: (Boolean, Boolean, String) -> Unit = { _, _, _ -> }
+    onGeminiStateChange: (Boolean, Boolean, String) -> Unit = { _, _, _ -> },
+    onGeminiTranscript: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -161,7 +162,10 @@ fun OfflineLanguageTools(
                 onGeminiStateChange(geminiKey.isNotBlank(), !stopped, message)
                 status = message
             },
-            onTranscript = { transcript -> recognizedText = transcript }
+            onTranscript = { transcript ->
+                recognizedText = transcript
+                onGeminiTranscript(transcript)
+            }
         )
         try {
             geminiKeyStatus = "در حال اتصال به Gemini Live و آماده‌سازی دوبله زنده…"
@@ -272,7 +276,7 @@ fun OfflineLanguageTools(
 
     suspend fun speakPersian(text: String) = withContext(Dispatchers.Default) {
         val engine = tts ?: throw IllegalStateException("مدل صدای فارسی بارگذاری نشده است")
-        val audio = engine.generateWithConfig(text, GenerationConfig(sid = 0, speed = 1.04f, silenceScale = 0.05f))
+        val audio = engine.generateWithConfig(text, GenerationConfig(sid = 0, speed = 1.06f, silenceScale = 0.05f))
         // Trim only long trailing near-silence while preserving a short natural speech tail.
         val lastAudible = audio.samples.indexOfLast { kotlin.math.abs(it) > 0.004f }
         val trimmedEnd = if (lastAudible >= 0) minOf(audio.samples.size, lastAudible + audio.sampleRate / 10) else audio.samples.size
@@ -644,7 +648,7 @@ fun OfflineLanguageTools(
         Text(speechStatus, color = OfflineSoft, fontSize = 14.sp)
         Text(voiceStatus, color = OfflineSoft, fontSize = 14.sp)
         Text(status, color = OfflineGold, fontSize = 14.sp)
-        if (recognizedText.isNotBlank()) Text("متن تشخیص‌داده‌شده: $recognizedText", color = OfflineSoft, fontSize = 14.sp)
+        if (recognizedText.isNotBlank()) Text(if (geminiEnabled) "زیرنویس فارسی زنده Gemini: $recognizedText" else "متن تشخیص‌داده‌شده: $recognizedText", color = OfflineSoft, fontSize = 14.sp)
         if (translatedText.isNotBlank()) {
             Text("خروجی فارسی: $translatedText", color = OfflineSoft, fontSize = 14.sp)
             OutlinedButton(onClick = { scope.launch { runCatching { onDubbingPlaybackChange(true); try { speakPersian(translatedText) } finally { onDubbingPlaybackChange(false) } }.onFailure { status = it.localizedMessage ?: "خطای پخش صدا" } } }) {

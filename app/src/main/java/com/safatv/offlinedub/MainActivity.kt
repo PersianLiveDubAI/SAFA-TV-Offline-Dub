@@ -180,6 +180,7 @@ private fun SafaTvMainApp() {
     var geminiConfigured by remember { mutableStateOf(false) }
     var geminiEnabled by remember { mutableStateOf(false) }
     var geminiStatus by remember { mutableStateOf("وضعیت Gemini هنوز بررسی نشده است.") }
+    var geminiCaption by remember { mutableStateOf("") }
     LaunchedEffect(volume, dubbingPlaybackActive, offlineDub, geminiEnabled) { player.volume = if (dubbingPlaybackActive || offlineDub || geminiEnabled) (volume * 0.18f).coerceIn(0f, 1f) else volume }
     var categories by remember { mutableStateOf(listOf("ایران", "اروپا", "ترکیه")) }
     var selectedCategory by remember { mutableStateOf("همه") }
@@ -350,9 +351,20 @@ private fun SafaTvMainApp() {
                                             Icon(Icons.Default.Send, contentDescription="تلگرام", tint=Color(0xFF35BDEB), modifier=Modifier.size(10.dp))
                                             Text("Tnhabrayto@", color=Color(0xFFFFD89A), fontSize=13.sp, maxLines=1)
                                         }
-                                        Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                                        Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(5.dp)) {
                                             Box(Modifier.size(6.dp).clip(CircleShape).background(if (offlineDub) Color(0xFF43D17A) else Color(0xFFFF6B6B)))
-                                            Text(if (offlineDub) "دوبله آفلاین: روشن" else "دوبله آفلاین: خاموش", color=Gold, fontSize=13.sp)
+                                            Text(if (offlineDub) "آفلاین روشن" else "آفلاین خاموش", color=Gold, fontSize=12.sp)
+                                            Box(Modifier.size(6.dp).clip(CircleShape).background(
+                                                if (!geminiConfigured || geminiStatus.contains("ناموفق")) Color(0xFFFF6B6B)
+                                                else if (geminiStatus.contains("متصل") || geminiStatus.contains("موفق")) Color(0xFF43D17A)
+                                                else Color(0xFFFFC04D)))
+                                            Text("Gemini", color=Gold, fontSize=12.sp)
+                                            Switch(
+                                                checked=geminiEnabled,
+                                                onCheckedChange={ enabled -> geminiEnabled=enabled; if (enabled) offlineDub=false },
+                                                enabled=geminiConfigured,
+                                                modifier=Modifier.height(22.dp)
+                                            )
                                         }
                                     }
                                     TextButton(onClick={tab=true}, contentPadding=PaddingValues(horizontal=5.dp, vertical=0.dp)) {
@@ -416,19 +428,17 @@ private fun SafaTvMainApp() {
                                     Column(Modifier.align(Alignment.TopStart).padding(10.dp)) {
                                         Text(channels.getOrNull(selected)?.name ?: "پنجره پخش",
                                             color=Gold, fontWeight=FontWeight.Bold)
-                                        Row(verticalAlignment=Alignment.CenterVertically,
-                                            modifier=Modifier.clip(RoundedCornerShape(20.dp)).background(Color(0xCC160A2B)).padding(horizontal=8.dp, vertical=3.dp)) {
-                                            Box(Modifier.size(7.dp).clip(CircleShape).background(
-                                                if (geminiConfigured && geminiStatus.contains("ناموفق")) Color(0xFFFF6B6B)
-                                                else if (geminiConfigured && (geminiStatus.contains("موفق") || geminiStatus.contains("متصل"))) Color(0xFF43D17A)
-                                                else if (geminiConfigured) Color(0xFFFFC04D) else Color(0xFFFF6B6B)))
-                                            Spacer(Modifier.width(5.dp))
-                                            Text(if (!geminiConfigured) "Gemini Live: کلید ثبت نشده" else geminiStatus,
-                                                color=Gold, fontSize=11.sp, maxLines=1)
-                                            Spacer(Modifier.width(5.dp))
-                                            Switch(checked=geminiEnabled, onCheckedChange={ geminiEnabled=it; if (it) offlineDub=false },
-                                                enabled=geminiConfigured, modifier=Modifier.height(24.dp))
-                                        }
+                                    }
+                                    if (geminiEnabled && geminiCaption.isNotBlank()) {
+                                        Text(
+                                            geminiCaption,
+                                            color = Color.White,
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 24.dp, vertical = 42.dp)
+                                                .clip(RoundedCornerShape(8.dp)).background(Color(0xCC160A2B))
+                                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                                        )
                                     }
                                     IconButton(onClick={full=true}, modifier=Modifier.align(Alignment.TopEnd).padding(5.dp)) {
                                         Icon(Icons.Default.Fullscreen, "بزرگ‌نمایی", tint=Gold)
@@ -461,7 +471,8 @@ private fun SafaTvMainApp() {
                         geminiConfigured=configured
                         geminiEnabled=enabled
                         geminiStatus=message
-                    })
+                    },
+                    onGeminiTranscript={ caption -> geminiCaption = caption })
             }
         }
         if (showSaveDialog) {
@@ -495,7 +506,8 @@ private fun SafaTvMainApp() {
     onAddCategory:(String)->Unit, onDeleteCategory:(String)->Unit,
     volume:Float, onVolumeChange:(Float)->Unit, onDubbingPlaybackChange:(Boolean)->Unit,
     geminiEnabled:Boolean, onGeminiToggle:(Boolean)->Unit,
-    onGeminiStateChange:(Boolean, Boolean, String)->Unit
+    onGeminiStateChange:(Boolean, Boolean, String)->Unit,
+    onGeminiTranscript:(String)->Unit = {}
 ) {
     var newCategory by remember { mutableStateOf("") }
     Column(modifier.fillMaxSize().shadow(18.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Color(0xEEDCCBFF), Color(0xDD65419C), Color(0xEE1A0B32))))
@@ -565,7 +577,8 @@ private fun SafaTvMainApp() {
                     onDubbingPlaybackChange = onDubbingPlaybackChange,
                     geminiEnabled = geminiEnabled,
                     onGeminiToggle = onGeminiToggle,
-                    onGeminiStateChange = onGeminiStateChange
+                    onGeminiStateChange = onGeminiStateChange,
+                    onGeminiTranscript = onGeminiTranscript
                 )
             }
         }
