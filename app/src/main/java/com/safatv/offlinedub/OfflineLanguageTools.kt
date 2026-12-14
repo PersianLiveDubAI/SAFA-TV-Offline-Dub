@@ -52,6 +52,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicReference
 import java.net.HttpURLConnection
 import java.net.URL
 import android.util.Base64
@@ -107,7 +108,12 @@ fun OfflineLanguageTools(
     var useGemini by remember { mutableStateOf(false) }
     var testingGemini by remember { mutableStateOf(false) }
     var liveSession by remember { mutableStateOf<GeminiLiveDubbing?>(null) }
-    val liveAudioListener: (ShortArray) -> Unit = remember { { samples -> liveSession?.sendAudio(samples) } }
+    // ExoPlayer invokes PlayerAudioTap from its audio-render thread. Never read
+    // Compose mutableState from that thread; use an atomic session reference.
+    val liveSessionRef = remember { AtomicReference<GeminiLiveDubbing?>(null) }
+    val liveAudioListener: (ShortArray) -> Unit = remember {
+        { samples -> liveSessionRef.get()?.sendAudio(samples) }
+    }
     var status by remember { mutableStateOf("ابتدا مدل تشخیص و صدای فارسی را دانلود کنید.") }
     var speechStatus by remember { mutableStateOf("مدل Whisper چندزبانه هنوز نصب نشده است.") }
     var voiceStatus by remember { mutableStateOf("صدای فارسی Piper هنوز نصب نشده است.") }
@@ -141,14 +147,14 @@ fun OfflineLanguageTools(
     DisposableEffect(Unit) {
         onDispose {
             PlayerAudioTap.removeListener(liveAudioListener)
-            liveSession?.close()
+            liveSessionRef.getAndSet(null)?.close()
             liveSession = null
         }
     }
 
     LaunchedEffect(geminiEnabled, geminiKey) {
         PlayerAudioTap.removeListener(liveAudioListener)
-        liveSession?.close()
+        liveSessionRef.getAndSet(null)?.close()
         liveSession = null
         if (!geminiEnabled || geminiKey.isBlank()) {
             if (geminiKey.isNotBlank()) {
@@ -205,14 +211,17 @@ fun OfflineLanguageTools(
                 )
                 session.connect()
             }
+            liveSessionRef.set(session)
             liveSession = session
             PlayerAudioTap.addListener(liveAudioListener)
             geminiKeyStatus = "Gemini Live آماده است؛ صدای شبکه برای ترجمه فارسی ارسال می‌شود."
             onGeminiStateChange(true, true, geminiKeyStatus)
         } catch (cancelled: CancellationException) {
+            liveSessionRef.compareAndSet(session, null)
             session.close()
             throw cancelled
         } catch (e: Exception) {
+            liveSessionRef.compareAndSet(session, null)
             session.close()
             val detail = e.localizedMessage ?: "خطای شبکه یا API"
             geminiKeyStatus = if (detail.contains("Unable to resolve host", ignoreCase = true) || detail.contains("UnknownHost", ignoreCase = true))

@@ -44,7 +44,9 @@ class GeminiLiveDubbing(
     // Never encode/base64 or serialize network messages on ExoPlayer's audio-render thread.
     private val audioSender = ThreadPoolExecutor(
         1, 1, 0L, TimeUnit.MILLISECONDS,
-        ArrayBlockingQueue<Runnable>(32),
+        // The player callback must never block. A larger bounded queue absorbs
+        // short scheduling/network stalls without immediately dropping audio.
+        ArrayBlockingQueue<Runnable>(256),
         { task -> Thread(task, "Safa-Gemini-Audio-Sender").apply { isDaemon = true } },
         ThreadPoolExecutor.DiscardOldestPolicy()
     )
@@ -72,16 +74,24 @@ class GeminiLiveDubbing(
                 // generativelanguage.googleapis.com. Gemini 4 Live Translate is a
                 // Vertex/Google Cloud OAuth model and cannot be called with this API-key
                 // endpoint. Use the Gemini API Live Translate model instead.
-                val setup = JSONObject().put("setup", JSONObject()
+                // Live Translate schema: transcription controls belong directly to
+                // setup; only response modality and translationConfig belong to
+                // generationConfig. Keeping them at the correct level is essential
+                // for source/translated captions to be emitted.
+                val setupPayload = JSONObject().put("setup", JSONObject()
                     .put("model", "models/gemini-3.5-live-translate-preview")
+                    .put("inputAudioTranscription", JSONObject())
+                    .put("outputAudioTranscription", JSONObject())
                     .put("generationConfig", JSONObject()
                         .put("responseModalities", JSONArray().put("AUDIO"))
-                        .put("inputAudioTranscription", JSONObject())
-                        .put("outputAudioTranscription", JSONObject())
                         .put("translationConfig", JSONObject()
                             .put("targetLanguageCode", "fa")
                             .put("echoTargetLanguage", true))))
-                webSocket.send(setup.toString())
+                if (!webSocket.send(setupPayload.toString())) {
+                    val failure = IOException("ارسال تنظیمات آغاز Gemini Live در صف WebSocket پذیرفته نشد.")
+                    if (!ready.isCompleted) ready.completeExceptionally(failure)
+                    onStatus(failure.message ?: "خطای ارسال تنظیمات Gemini")
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
