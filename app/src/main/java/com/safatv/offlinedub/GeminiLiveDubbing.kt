@@ -62,6 +62,9 @@ class GeminiLiveDubbing(
                 onStatus("ارتباط WebSocket برقرار شد؛ در حال آماده‌سازی موتور Gemini Live…")
                 val setup = JSONObject().put("setup", JSONObject()
                     .put("model", "models/gemini-4-live-translate")
+                    .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put(
+                        "text", "Translate all speech heard in the incoming audio into natural, fluent Persian (Farsi). Do not repeat or answer in the source language. Preserve meaning and names. Speak only the Persian translation. The incoming audio is television or IPTV program audio, not a conversation with the assistant."
+                    ))))
                     .put("inputAudioTranscription", JSONObject())
                     .put("outputAudioTranscription", JSONObject())
                     .put("generationConfig", JSONObject()
@@ -157,7 +160,10 @@ class GeminiLiveDubbing(
             }
         })
         try {
-            withTimeout(25_000) { ready.await() }
+            // Mobile networks and VPN routes can take longer than 25 seconds to
+            // complete model setup. A longer setup deadline avoids false failures;
+            // setup errors are still surfaced immediately by onMessage/onFailure.
+            withTimeout(60_000) { ready.await() }
         } catch (e: Exception) {
             socket?.close(1001, "Gemini setup did not complete")
             throw e

@@ -184,13 +184,14 @@ private fun SafaTvMainApp() {
     var dubbingPlaybackActive by remember { mutableStateOf(false) }
     var geminiConfigured by remember { mutableStateOf(false) }
     var geminiEnabled by remember { mutableStateOf(false) }
+    var geminiReady by remember { mutableStateOf(false) }
     var geminiStatus by remember { mutableStateOf("وضعیت Gemini هنوز بررسی نشده است.") }
     var geminiCaption by remember { mutableStateOf("") }
     var geminiSourceCaption by remember { mutableStateOf("") }
     var onlineDubVolume by remember { mutableFloatStateOf(1f) }
     var onlineVoiceName by remember { mutableStateOf("Kore") }
     var playOriginalDuringDub by remember { mutableStateOf(false) }
-    LaunchedEffect(volume, dubbingPlaybackActive, offlineDub, geminiEnabled, playOriginalDuringDub) { player.volume = if (dubbingPlaybackActive || offlineDub || geminiEnabled) { if (playOriginalDuringDub) (volume * 0.18f).coerceIn(0f, 1f) else 0f } else volume }
+    LaunchedEffect(volume, dubbingPlaybackActive, offlineDub, geminiReady, playOriginalDuringDub) { player.volume = if (dubbingPlaybackActive || offlineDub || geminiReady) { if (playOriginalDuringDub) (volume * 0.18f).coerceIn(0f, 1f) else 0f } else volume }
     var categories by remember { mutableStateOf(listOf("ایران", "اروپا", "ترکیه")) }
     var selectedCategory by remember { mutableStateOf("همه") }
     var savedPlaylists by remember { mutableStateOf(readSavedPlaylists(context)) }
@@ -474,7 +475,10 @@ private fun SafaTvMainApp() {
                     onGeminiToggle={geminiEnabled=it; if (it) offlineDub=false},
                     onGeminiStateChange={configured, enabled, message ->
                         geminiConfigured=configured
-                        geminiEnabled=enabled
+                        // `enabled` here represents an established live session, not the
+                        // user's requested switch. Never write it back to geminiEnabled:
+                        // doing so during setup cancelled the connection coroutine.
+                        geminiReady=enabled
                         geminiStatus=message
                     },
                     onGeminiTranscript={ source, translated ->

@@ -163,10 +163,11 @@ fun OfflineLanguageTools(
             onStatus = { message ->
                 // OkHttp callbacks run on background threads; update Compose state on main.
                 mainHandler.post {
+                    // IMPORTANT: a WebSocket status callback must never toggle the Compose
+                    // connection switch. During setup liveSession is intentionally null;
+                    // reporting that as disabled used to turn the switch off, cancel this
+                    // LaunchedEffect, and close the socket before setupComplete arrived.
                     geminiKeyStatus = message
-                    // Status callbacks are informational only. Connection state is changed
-                    // after connect() succeeds or its coroutine catches the failure.
-                    onGeminiStateChange(geminiKey.isNotBlank(), liveSession != null, message)
                     status = message
                 }
             },
@@ -182,6 +183,8 @@ fun OfflineLanguageTools(
         )
         try {
             geminiKeyStatus = "در حال اتصال به Gemini Live و آماده‌سازی دوبله زنده…"
+            // Keep the requested switch ON while the session is negotiating. The UI's
+            // ready indicator remains false until connect() receives setupComplete.
             onGeminiStateChange(true, false, geminiKeyStatus)
             session.connect()
             liveSession = session
