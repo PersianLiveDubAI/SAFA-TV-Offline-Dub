@@ -1,3 +1,19 @@
+# SAFA-TV Offline Dub 0.6.1
+
+## Changes in 0.6.1
+- Moved Gemini Live status indicator and enable/disable switch from the player overlay to the main screen header beside the offline dubbing indicator.
+- Added live Persian output-transcription subtitles to the player overlay when Gemini Live is enabled.
+- Enabled Gemini Live input/output audio transcription fields in the session setup.
+- Improved DNS-resolution error reporting. An `Unable to resolve host` error is reported as a device/network DNS issue, not as an invalid API key.
+- Slightly increased offline Piper/Gyro speech speed from 1.04x to 1.06x. Other offline recognition and translation flow was not changed.
+
+## Important
+- The screenshot's `Unable to resolve host generativelanguage.googleapis.com` indicates DNS/network resolution failure on the device. It does not prove that the API key is invalid.
+- Whisper and Persian Piper/Gyro models must be downloaded from Tools before offline dubbing can run.
+- Gemini Live requires internet and a valid API key. Live API operation and subtitle rendering still require testing on the target Android device.
+- This package is source code, not a prebuilt APK. Build and device testing have not been performed in this environment.
+- Directly embedding a personal API key in a mobile app is less secure than using a backend-issued ephemeral token. Do not share the key or APK containing it.
+
 # SAFA TV Offline Dub — 0.6.0
 
 Android IPTV player with Gemini Live online speech-to-speech Persian dubbing and a local Whisper + ML Kit + Piper/Gyro offline dubbing path.
