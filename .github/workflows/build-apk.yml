@@ -88,6 +88,18 @@ jobs:
             gradle assembleDebug --no-daemon --stacktrace
           fi
 
+      - name: Verify APK package and signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=$(find . -path "*/build/outputs/apk/debug/*.apk" -type f | head -n 1)
+          test -n "$APK"
+          echo "Checking $APK"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -v 4 "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | head -n 8
+          sha256sum "$APK"
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
