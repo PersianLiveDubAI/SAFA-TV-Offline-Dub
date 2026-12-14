@@ -229,3 +229,22 @@ The activation key is embedded in the app for local gating only; it is not a sec
 - موتور آفلاین Whisper، ترجمه محلی ML Kit و صدای فارسی Piper/Gyro حفظ شده‌اند؛ برای استفاده کاملاً آفلاین، مدل‌های لازم باید قبلاً دانلود شده باشند.
 - versionCode برابر 24 و versionName برابر 0.7.0.
 - APK و اجرای واقعی روی دستگاه در این محیط آزمایش نشده‌اند؛ تست Build و Logcat دستگاه برای تأیید رفع crash همچنان لازم است.
+
+
+## نسخه ۰.۷.۴ — اصلاح پایداری Gemini Live
+
+- مدل نشست Live به `gemini-3.8-live` تغییر کرد.
+- خطاهای callback شبکه به‌صورت امن گزارش می‌شوند تا استثنای callback باعث Crash در dispatcher شبکه نشود.
+- خطای ارسال پیام Setup اولیه به‌صورت کنترل‌شده مدیریت می‌شود.
+- پاسخ خطای HTTP هنگام WebSocket handshake با حذف API Key از متن گزارش نگهداری می‌شود.
+- خطای بازیابی کلید رمزگذاری‌شده دیگر باعث پاک‌شدن خودکار ciphertext از SharedPreferences نمی‌شود.
+- نسخه برنامه به ۰.۷.۴ (versionCode 26) افزایش یافت.
+
+توجه: اتصال مستقیم Gemini Live از اپ موبایل برای انتشار نهایی معماری توصیه‌شده گوگل نیست؛ برای محصول نهایی بهتر است واسط سرور امن استفاده شود. ساخت APK و آزمایش روی دستگاه باید جداگانه انجام شود.
+
+
+## Version 0.7.5
+- Prevent connection-status callbacks from changing the Compose effect key while the WebSocket setup coroutine is waiting for `setupComplete`.
+- Keep the app in a connecting state until Gemini confirms setup; failed DNS/HTTP connections leave the offline player available.
+- Add bounded WebSocket write timeout and clearer timeout/403 diagnostics; preserve the encrypted API key on connection failure.
+- Offline Whisper, on-device ML Kit translation models, and Persian Gyro/Piper TTS remain separate from Gemini Live.
