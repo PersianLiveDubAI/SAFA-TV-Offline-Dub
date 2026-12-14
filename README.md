@@ -248,3 +248,12 @@ The activation key is embedded in the app for local gating only; it is not a sec
 - Keep the app in a connecting state until Gemini confirms setup; failed DNS/HTTP connections leave the offline player available.
 - Add bounded WebSocket write timeout and clearer timeout/403 diagnostics; preserve the encrypted API key on connection failure.
 - Offline Whisper, on-device ML Kit translation models, and Persian Gyro/Piper TTS remain separate from Gemini Live.
+
+
+## Version 0.7.7
+- مدیریت خطاهای timeout و WebSocket به شکلی که شکست اتصال Gemini باعث بسته‌شدن صفحه یا لغو ناخواسته نشست نشود.
+- جلوگیری از لغو چرخه اتصال توسط callback خطا پیش از رسیدن نتیجه به coroutine اصلی.
+- محدودکردن صف ورودی/خروجی صوتی و صف WebSocket برای جلوگیری از رشد حافظه در شبکه کند.
+- تشخیص و خلاصه‌سازی پاسخ HTML خطای 403 به‌جای نمایش کد HTML خام.
+- افزودن انتخاب صدای مرد (Puck) و زن (Kore)، تنظیم زبان خروجی روی fa-IR و کنترل بلندی صدای دوبله آنلاین.
+- افزودن کلیدهای شبکه قبلی/بعدی روی پنجره پخش.
