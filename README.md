@@ -1,3 +1,12 @@
+# SAFA-TV Offline Dub 0.6.3
+
+## Changes in 0.6.3
+- Fixed the Gemini Live audio frame schema: outgoing PCM is now sent as `realtimeInput.audio` with `mimeType` and `data`, matching the Live API BidiGenerateContent protocol. The previous `realtimeInput.mediaChunks` envelope was not the documented audio input shape and could prevent live dubbing from starting after a successful WebSocket handshake.
+- Kept the existing ExoPlayer decoded-PCM source, Persian output transcription captions, encrypted API-key storage, and independent offline Whisper + ML Kit + Piper/Gyro pipeline.
+- Bumped Android version to 0.6.3.
+
+**Validation:** ZIP integrity and source-level protocol checks were performed. This environment has no Gradle executable or project Gradle wrapper, so no APK build or physical-device test was performed. A successful connection still depends on device DNS/network access, API-key permissions, quota, and model availability.
+
 # SAFA-TV Offline Dub 0.6.1
 
 ## Changes in 0.6.1
@@ -14,9 +23,18 @@
 - This package is source code, not a prebuilt APK. Build and device testing have not been performed in this environment.
 - Directly embedding a personal API key in a mobile app is less secure than using a backend-issued ephemeral token. Do not share the key or APK containing it.
 
-# SAFA TV Offline Dub — 0.6.0
+# SAFA TV Offline Dub — 0.6.2
 
 Android IPTV player with Gemini Live online speech-to-speech Persian dubbing and a local Whisper + ML Kit + Piper/Gyro offline dubbing path.
+
+## Changes in 0.6.2
+
+- Fixed the Media3 PCM tap pass-through contract: the input buffer is now consumed and a duplicate is forwarded, preventing the audio processor from stalling playback.
+- Hardened Live API transcript parsing to accept input/output transcription messages at either the top-level message or within `serverContent`; translated output transcript is preferred for the Persian caption.
+- Kept the Whisper, ML Kit and Piper/Gyro offline engine implementation and model assets workflow unchanged.
+- Bumped Android version to 0.6.2.
+
+**Validation:** ZIP structure and source-level edits were checked. No Gradle executable/wrapper is included in this project, so this source has not been compiled or tested on a device. DNS failures such as `Unable to resolve host` are device/network resolver failures and cannot be fixed by changing the API key or source code alone.
 
 ## Changes in 0.6.0
 
