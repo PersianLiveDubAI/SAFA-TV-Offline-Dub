@@ -189,7 +189,6 @@ private fun SafaTvMainApp() {
     var geminiCaption by remember { mutableStateOf("") }
     var geminiSourceCaption by remember { mutableStateOf("") }
     var onlineDubVolume by remember { mutableFloatStateOf(1f) }
-    var onlineVoiceName by remember { mutableStateOf("Kore") }
     var playOriginalDuringDub by remember { mutableStateOf(false) }
     LaunchedEffect(volume, dubbingPlaybackActive, offlineDub, geminiReady, playOriginalDuringDub) { player.volume = if (dubbingPlaybackActive || offlineDub || geminiReady) { if (playOriginalDuringDub) (volume * 0.18f).coerceIn(0f, 1f) else 0f } else volume }
     var categories by remember { mutableStateOf(listOf("ایران", "اروپا", "ترکیه")) }
@@ -468,7 +467,6 @@ private fun SafaTvMainApp() {
                     onDeleteCategory={name -> if(name !in listOf("ایران","اروپا","ترکیه")) { categories=categories-name; channels=channels.map { if(it.category==name) it.copy(category="همه") else it } } },
                     volume=volume, onVolumeChange={volume=it; player.volume=it},
                     onlineDubVolume=onlineDubVolume, onOnlineDubVolumeChange={onlineDubVolume=it},
-                    onlineVoiceName=onlineVoiceName, onOnlineVoiceChange={onlineVoiceName=it},
                     playOriginalDuringDub=playOriginalDuringDub, onPlayOriginalDuringDubChange={playOriginalDuringDub=it},
                     onDubbingPlaybackChange={dubbingPlaybackActive=it},
                     geminiEnabled=geminiEnabled,
@@ -518,7 +516,6 @@ private fun SafaTvMainApp() {
     onAddCategory:(String)->Unit, onDeleteCategory:(String)->Unit,
     volume:Float, onVolumeChange:(Float)->Unit,
     onlineDubVolume:Float, onOnlineDubVolumeChange:(Float)->Unit,
-    onlineVoiceName:String, onOnlineVoiceChange:(String)->Unit,
     playOriginalDuringDub:Boolean, onPlayOriginalDuringDubChange:(Boolean)->Unit,
     onDubbingPlaybackChange:(Boolean)->Unit,
     geminiEnabled:Boolean, onGeminiToggle:(Boolean)->Unit,
@@ -589,11 +586,7 @@ private fun SafaTvMainApp() {
                 Slider(value=volume,onValueChange=onVolumeChange)
                 Text("میزان صدای دوبله فارسی آنلاین",color=Gold,fontSize=13.sp)
                 Slider(value=onlineDubVolume,onValueChange=onOnlineDubVolumeChange)
-                Text("صدای گوینده دوبله آنلاین",color=Gold,fontSize=13.sp)
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected=onlineVoiceName=="Puck",onClick={onOnlineVoiceChange("Puck")},label={Text("مرد")})
-                    FilterChip(selected=onlineVoiceName=="Kore",onClick={onOnlineVoiceChange("Kore")},label={Text("زن")})
-                }
+                Text("صدای دوبله آنلاین از الگوی صدای گوینده اصلی پیروی می‌کند؛ انتخاب اجباری مرد/زن در مدل ترجمه زنده با کلید API پشتیبانی نمی‌شود.",color=Gold,fontSize=12.sp)
             }
             run {
                 Divider(color=Gold.copy(alpha=.6f))
@@ -607,7 +600,6 @@ private fun SafaTvMainApp() {
                     onGeminiStateChange = onGeminiStateChange,
                     onGeminiTranscript = onGeminiTranscript,
                     onlineDubVolume = onlineDubVolume,
-                    onlineVoiceName = onlineVoiceName
                 )
             }
         }

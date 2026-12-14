@@ -8,6 +8,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.TimeoutCancellationException
+import java.io.IOException
 import okhttp3.OkHttpClient
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
@@ -18,16 +20,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Gemini Live speech-to-speech session. Input is PCM16 mono/16 kHz; output is PCM16 mono/24 kHz.
- * Gemini 4 Live Translate returns Persian audio and synchronized source/translation transcripts.
+/** Gemini API Live Translate session. Input is PCM16 mono/16 kHz; output is PCM16 mono/24 kHz.
+ * The Developer API key endpoint uses Gemini 3.5 Live Translate Preview.
  */
 class GeminiLiveDubbing(
     private val apiKey: String,
     private val onStatus: (String) -> Unit,
     private val onTranscript: (String, String) -> Unit = { _, _ -> },
-    private val voiceName: String = "Kore",
     initialOutputVolume: Float = 1f
 ) {
     private val client = OkHttpClient.Builder()
@@ -39,7 +42,12 @@ class GeminiLiveDubbing(
     private val closed = AtomicBoolean(false)
     private val audioWriter = Executors.newSingleThreadExecutor()
     // Never encode/base64 or serialize network messages on ExoPlayer's audio-render thread.
-    private val audioSender = Executors.newSingleThreadExecutor()
+    private val audioSender = ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue<Runnable>(32),
+        { task -> Thread(task, "Safa-Gemini-Audio-Sender").apply { isDaemon = true } },
+        ThreadPoolExecutor.DiscardOldestPolicy()
+    )
     @Volatile private var socket: WebSocket? = null
     @Volatile private var outputTrack: AudioTrack? = null
     @Volatile private var outputStarted = false
@@ -60,20 +68,19 @@ class GeminiLiveDubbing(
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 onStatus("ارتباط WebSocket برقرار شد؛ در حال آماده‌سازی موتور Gemini Live…")
+                // This app authenticates with a Gemini Developer API key on
+                // generativelanguage.googleapis.com. Gemini 4 Live Translate is a
+                // Vertex/Google Cloud OAuth model and cannot be called with this API-key
+                // endpoint. Use the Gemini API Live Translate model instead.
                 val setup = JSONObject().put("setup", JSONObject()
-                    .put("model", "models/gemini-4-live-translate")
-                    .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put(
-                        "text", "Translate all speech heard in the incoming audio into natural, fluent Persian (Farsi). Do not repeat or answer in the source language. Preserve meaning and names. Speak only the Persian translation. The incoming audio is television or IPTV program audio, not a conversation with the assistant."
-                    ))))
-                    .put("inputAudioTranscription", JSONObject())
-                    .put("outputAudioTranscription", JSONObject())
+                    .put("model", "models/gemini-3.5-live-translate-preview")
                     .put("generationConfig", JSONObject()
                         .put("responseModalities", JSONArray().put("AUDIO"))
+                        .put("inputAudioTranscription", JSONObject())
+                        .put("outputAudioTranscription", JSONObject())
                         .put("translationConfig", JSONObject()
                             .put("targetLanguageCode", "fa")
-                            .put("echoTargetLanguage", false))
-                        .put("speechConfig", JSONObject().put("voiceConfig", JSONObject()
-                            .put("prebuiltVoiceConfig", JSONObject().put("voiceName", voiceName))))))
+                            .put("echoTargetLanguage", true))))
                 webSocket.send(setup.toString())
             }
 
@@ -106,7 +113,18 @@ class GeminiLiveDubbing(
                         onTranscript(inputTranscript, outputTranscript)
                     }
                     if (server?.optBoolean("interrupted", false) == true) {
-                        runCatching { outputTrack?.pause(); outputTrack?.flush(); outputStarted = false; outputBytesWritten = 0L }
+                        // Keep flush/pause ordered with PCM writes; doing this on the
+                        // WebSocket callback thread races AudioTrack.write and chops audio.
+                        runCatching {
+                            audioWriter.execute {
+                                runCatching {
+                                    outputTrack?.pause()
+                                    outputTrack?.flush()
+                                    outputStarted = false
+                                    outputBytesWritten = 0L
+                                }
+                            }
+                        }
                     }
                     val parts = server?.optJSONObject("modelTurn")?.optJSONArray("parts")
                     if (parts != null) for (i in 0 until parts.length()) {
@@ -150,7 +168,7 @@ class GeminiLiveDubbing(
                         "نشانی یا مدل Live پیدا نشد (404). نسخه API و نام مدل باید بررسی شود. $detail"
                     else -> detail
                 }
-                val failure = IllegalStateException("اتصال Gemini Live ناموفق بود: $friendly")
+                val failure = IllegalStateException("اتصال Gemini Live ناموفق بود: $friendly", t)
                 if (!ready.isCompleted) ready.completeExceptionally(failure)
                 if (!closed.get()) onStatus(failure.message ?: "اتصال Gemini Live ناموفق بود.")
             }
@@ -160,10 +178,12 @@ class GeminiLiveDubbing(
             }
         })
         try {
-            // Mobile networks and VPN routes can take longer than 25 seconds to
-            // complete model setup. A longer setup deadline avoids false failures;
-            // setup errors are still surfaced immediately by onMessage/onFailure.
-            withTimeout(60_000) { ready.await() }
+            // Allow slower mobile/VPN routes, but let the caller perform one clean
+            // reconnect attempt after a true timeout.
+            withTimeout(45_000) { ready.await() }
+        } catch (e: TimeoutCancellationException) {
+            socket?.close(1001, "Gemini setup timeout")
+            throw IOException("مهلت آماده‌سازی Gemini Live تمام شد؛ شبکه یا سهمیه API را بررسی کنید.", e)
         } catch (e: Exception) {
             socket?.close(1001, "Gemini setup did not complete")
             throw e
@@ -220,7 +240,7 @@ class GeminiLiveDubbing(
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(24000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                // 2 seconds of device-side buffering smooths bursty network responses.
+                // A 2-second device buffer absorbs short network jitter; playback starts after 250 ms.
                 .setBufferSizeInBytes(maxOf(min * 4, 24000 * 2 * 2))
                 .setTransferMode(AudioTrack.MODE_STREAM).build().also {
                     check(it.state == AudioTrack.STATE_INITIALIZED) { "ساخت AudioTrack ناموفق بود." }
@@ -241,7 +261,7 @@ class GeminiLiveDubbing(
                         if (written <= 0) break
                         offset += written
                         outputBytesWritten += written
-                        if (!outputStarted && outputBytesWritten >= 9600L) {
+                        if (!outputStarted && outputBytesWritten >= 12000L) {
                             track.play()
                             outputStarted = true
                         }

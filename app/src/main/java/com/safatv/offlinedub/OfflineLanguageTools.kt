@@ -81,7 +81,6 @@ fun OfflineLanguageTools(
     onGeminiStateChange: (Boolean, Boolean, String) -> Unit = { _, _, _ -> },
     onGeminiTranscript: (String, String) -> Unit = { _, _ -> },
     onlineDubVolume: Float = 1f,
-    onlineVoiceName: String = "Kore"
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -147,7 +146,7 @@ fun OfflineLanguageTools(
         }
     }
 
-    LaunchedEffect(geminiEnabled, geminiKey, onlineVoiceName) {
+    LaunchedEffect(geminiEnabled, geminiKey) {
         PlayerAudioTap.removeListener(liveAudioListener)
         liveSession?.close()
         liveSession = null
@@ -158,38 +157,57 @@ fun OfflineLanguageTools(
             }
             return@LaunchedEffect
         }
-        val session = GeminiLiveDubbing(
+        val statusCallback: (String) -> Unit = { message ->
+            mainHandler.post {
+                // Status callbacks never change the requested switch.
+                geminiKeyStatus = message
+                status = message
+            }
+        }
+        val transcriptCallback: (String, String) -> Unit = { sourceTranscript, translatedTranscript ->
+            mainHandler.post {
+                if (sourceTranscript.isNotBlank()) recognizedText = sourceTranscript
+                if (translatedTranscript.isNotBlank()) translatedText = translatedTranscript
+                onGeminiTranscript(sourceTranscript, translatedTranscript)
+            }
+        }
+        var session = GeminiLiveDubbing(
             apiKey = geminiKey,
-            onStatus = { message ->
-                // OkHttp callbacks run on background threads; update Compose state on main.
-                mainHandler.post {
-                    // IMPORTANT: a WebSocket status callback must never toggle the Compose
-                    // connection switch. During setup liveSession is intentionally null;
-                    // reporting that as disabled used to turn the switch off, cancel this
-                    // LaunchedEffect, and close the socket before setupComplete arrived.
-                    geminiKeyStatus = message
-                    status = message
-                }
-            },
-            onTranscript = { sourceTranscript, translatedTranscript ->
-                mainHandler.post {
-                    if (sourceTranscript.isNotBlank()) recognizedText = sourceTranscript
-                    if (translatedTranscript.isNotBlank()) translatedText = translatedTranscript
-                    onGeminiTranscript(sourceTranscript, translatedTranscript)
-                }
-            },
-            voiceName = onlineVoiceName,
+            onStatus = statusCallback,
+            onTranscript = transcriptCallback,
             initialOutputVolume = onlineDubVolume
         )
         try {
             geminiKeyStatus = "در حال اتصال به Gemini Live و آماده‌سازی دوبله زنده…"
-            // Keep the requested switch ON while the session is negotiating. The UI's
-            // ready indicator remains false until connect() receives setupComplete.
             onGeminiStateChange(true, false, geminiKeyStatus)
-            session.connect()
+            try {
+                session.connect()
+            } catch (e: Exception) {
+                val failureText = e.localizedMessage ?: ""
+                val permanentHttpFailure = listOf("HTTP 400", "HTTP 401", "HTTP 403", "HTTP 404", "HTTP 429")
+                    .any { failureText.contains(it, ignoreCase = true) }
+                val retryable = !permanentHttpFailure && (
+                    e is java.io.IOException ||
+                    e.cause is java.io.IOException ||
+                    failureText.contains("timed out", ignoreCase = true) ||
+                    failureText.contains("timeout", ignoreCase = true)
+                )
+                if (!retryable) throw e
+                session.close()
+                geminiKeyStatus = "شبکه پاسخ نداد؛ یک بار دیگر برای اتصال Gemini تلاش می‌کنیم…"
+                status = geminiKeyStatus
+                kotlinx.coroutines.delay(1200L)
+                session = GeminiLiveDubbing(
+                    apiKey = geminiKey,
+                    onStatus = statusCallback,
+                    onTranscript = transcriptCallback,
+                    initialOutputVolume = onlineDubVolume
+                )
+                session.connect()
+            }
             liveSession = session
             PlayerAudioTap.addListener(liveAudioListener)
-            geminiKeyStatus = "Gemini Live متصل است؛ صدای شبکه مستقیماً برای دوبله ارسال می‌شود."
+            geminiKeyStatus = "Gemini Live آماده است؛ صدای شبکه برای ترجمه فارسی ارسال می‌شود."
             onGeminiStateChange(true, true, geminiKeyStatus)
         } catch (cancelled: CancellationException) {
             session.close()
@@ -683,9 +701,9 @@ fun OfflineLanguageTools(
         Text(speechStatus, color = OfflineSoft, fontSize = 14.sp)
         Text(voiceStatus, color = OfflineSoft, fontSize = 14.sp)
         Text(status, color = OfflineGold, fontSize = 14.sp)
-        if (recognizedText.isNotBlank()) Text(if (geminiEnabled) "زیرنویس فارسی زنده Gemini: $recognizedText" else "متن تشخیص‌داده‌شده: $recognizedText", color = OfflineSoft, fontSize = 14.sp)
+        if (recognizedText.isNotBlank()) Text("متن تشخیص‌داده‌شده از صدای شبکه: $recognizedText", color = OfflineSoft, fontSize = 14.sp)
         if (translatedText.isNotBlank()) {
-            Text("خروجی فارسی: $translatedText", color = OfflineSoft, fontSize = 14.sp)
+            Text("زیرنویس فارسی و متن دوبله: $translatedText", color = OfflineSoft, fontSize = 14.sp)
             OutlinedButton(onClick = { scope.launch { runCatching { onDubbingPlaybackChange(true); try { speakPersian(translatedText) } finally { onDubbingPlaybackChange(false) } }.onFailure { status = it.localizedMessage ?: "خطای پخش صدا" } } }) {
                 Icon(Icons.Default.VolumeUp, null); Text("پخش دوباره صدای فارسی")
             }
