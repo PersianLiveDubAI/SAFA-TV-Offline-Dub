@@ -19,7 +19,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Gemini Live speech-to-speech session. Input is PCM16 mono/16 kHz; output is PCM16 mono/24 kHz. */
+/** Gemini Live speech-to-speech session. Input is PCM16 mono/16 kHz; output is PCM16 mono/24 kHz.
+ * Uses the Gemini Developer API Live endpoint and the currently documented GA gemini-3.8-live model.
+ */
 class GeminiLiveDubbing(
     private val apiKey: String,
     private val onStatus: (String) -> Unit,
@@ -33,24 +35,31 @@ class GeminiLiveDubbing(
     private val ready = CompletableDeferred<Unit>()
     private val closed = AtomicBoolean(false)
     private val audioWriter = Executors.newSingleThreadExecutor()
+    // Never encode/base64 or serialize network messages on ExoPlayer's audio-render thread.
+    private val audioSender = Executors.newSingleThreadExecutor()
     @Volatile private var socket: WebSocket? = null
     @Volatile private var outputTrack: AudioTrack? = null
 
     suspend fun connect() = withContext(Dispatchers.IO) {
         check(apiKey.isNotBlank()) { "کلید Gemini وارد نشده است." }
+        // Gemini Developer Live API requires the API key as the WebSocket URL
+        // query parameter (?key=...), not as an x-goog-api-key HTTP header.
+        val encodedKey = java.net.URLEncoder.encode(apiKey, Charsets.UTF_8.name())
         val request = Request.Builder()
-            .url("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey")
+            .url("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$encodedKey")
             .build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 onStatus("ارتباط WebSocket برقرار شد؛ در حال آماده‌سازی موتور Gemini Live…")
                 val setup = JSONObject().put("setup", JSONObject()
                     .put("model", "models/gemini-3.8-live")
+                    // The Developer API wire schema nests response modalities and speech
+                    // settings inside generationConfig. Putting them directly in setup
+                    // can cause the server to reject the session before setupComplete.
                     .put("generationConfig", JSONObject()
                         .put("responseModalities", JSONArray().put("AUDIO"))
                         .put("speechConfig", JSONObject().put("voiceConfig", JSONObject()
                             .put("prebuiltVoiceConfig", JSONObject().put("voiceName", "Kore")))))
-                    // Enable the Persian text transcript that accompanies generated dubbing audio.
                     .put("outputAudioTranscription", JSONObject())
                     .put("inputAudioTranscription", JSONObject())
                     .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text",
@@ -61,6 +70,18 @@ class GeminiLiveDubbing(
             override fun onMessage(webSocket: WebSocket, text: String) {
                 runCatching {
                     val root = JSONObject(text)
+                    // Surface server-side setup/auth/model errors immediately instead of
+                    // waiting for the 20-second setup timeout.
+                    val error = root.optJSONObject("error") ?: root.optJSONObject("setupError")
+                    if (error != null) {
+                        val message = error.optString("message", "خطای تنظیم نشست Gemini")
+                        val code = error.optInt("code", -1)
+                        val failure = IllegalStateException("خطای Gemini${if (code >= 0) " ($code)" else ""}: $message")
+                        if (!ready.isCompleted) ready.completeExceptionally(failure)
+                        onStatus(failure.message ?: "خطای Gemini")
+                        webSocket.close(1000, "Gemini setup error")
+                        return
+                    }
                     if (root.has("setupComplete")) {
                         if (!ready.isCompleted) ready.complete(Unit)
                         onStatus("Gemini Live متصل است؛ دوبله زنده آماده دریافت صدای شبکه است.")
@@ -97,23 +118,36 @@ class GeminiLiveDubbing(
                 onStatus("اتصال Gemini Live بسته شد.")
             }
         })
-        withTimeout(20_000) { ready.await() }
+        try {
+            withTimeout(25_000) { ready.await() }
+        } catch (e: Exception) {
+            socket?.close(1001, "Gemini setup did not complete")
+            throw e
+        }
     }
 
     fun sendAudio(samples16k: ShortArray) {
         if (closed.get() || samples16k.isEmpty()) return
-        val bytes = ByteArray(samples16k.size * 2)
-        for (i in samples16k.indices) {
-            val value = samples16k[i].toInt()
-            bytes[i * 2] = value.toByte()
-            bytes[i * 2 + 1] = (value shr 8).toByte()
-        }
-        // Gemini Live BidiGenerateContent expects realtimeInput.audio, not mediaChunks.
-        // The latter belongs to other streaming APIs and is rejected by Live sessions.
-        val audio = JSONObject()
-            .put("mimeType", "audio/pcm;rate=16000")
-            .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
-        socket?.send(JSONObject().put("realtimeInput", JSONObject().put("audio", audio)).toString())
+        val copy = samples16k.copyOf()
+        runCatching {
+            audioSender.execute {
+                if (closed.get()) return@execute
+                val bytes = ByteArray(copy.size * 2)
+                for (i in copy.indices) {
+                    val value = copy[i].toInt()
+                    bytes[i * 2] = value.toByte()
+                    bytes[i * 2 + 1] = (value shr 8).toByte()
+                }
+                // Gemini Live BidiGenerateContent expects realtimeInput.audio.
+                val audio = JSONObject()
+                    .put("mimeType", "audio/pcm;rate=16000")
+                    .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                val accepted = socket?.send(
+                    JSONObject().put("realtimeInput", JSONObject().put("audio", audio)).toString()
+                ) ?: false
+                if (!accepted) onStatus("ارسال صدای زنده به Gemini انجام نشد؛ وضعیت اتصال را بررسی کنید.")
+            }
+        }.onFailure { onStatus("صف ارسال صدای Gemini در دسترس نیست: ${it.localizedMessage ?: "خطای داخلی"}") }
     }
 
     @Synchronized private fun playPcm(bytes: ByteArray) {
@@ -129,19 +163,24 @@ class GeminiLiveDubbing(
                 .setTransferMode(AudioTrack.MODE_STREAM).build().also { it.play(); outputTrack = it }
         }
         // Keep network callbacks non-blocking while preserving every returned PCM byte in order.
-        audioWriter.execute {
-            var offset = 0
-            while (!closed.get() && offset < bytes.size) {
-                val written = track.write(bytes, offset, bytes.size - offset, AudioTrack.WRITE_BLOCKING)
-                if (written <= 0) break
-                offset += written
+        runCatching {
+            audioWriter.execute {
+                runCatching {
+                    var offset = 0
+                    while (!closed.get() && offset < bytes.size) {
+                        val written = track.write(bytes, offset, bytes.size - offset, AudioTrack.WRITE_BLOCKING)
+                        if (written <= 0) break
+                        offset += written
+                    }
+                }.onFailure { onStatus("خطای پخش صدای برگشتی Gemini: ${it.localizedMessage ?: "AudioTrack"}") }
             }
-        }
+        }.onFailure { onStatus("صف صدای Gemini در دسترس نیست: ${it.localizedMessage ?: "خطای داخلی"}") }
     }
 
     fun close() {
         if (!closed.compareAndSet(false, true)) return
         socket?.close(1000, "User disabled Gemini Live")
+        audioSender.shutdownNow()
         audioWriter.shutdownNow()
         runCatching { outputTrack?.pause(); outputTrack?.flush(); outputTrack?.release() }
         outputTrack = null

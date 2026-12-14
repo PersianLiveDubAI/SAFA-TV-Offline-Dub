@@ -1,6 +1,8 @@
 package com.safatv.offlinedub
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -81,6 +83,7 @@ fun OfflineLanguageTools(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val languages = remember {
         listOf(
             SpeechLanguage("فارسی", TranslateLanguage.PERSIAN, "fa"),
@@ -156,15 +159,20 @@ fun OfflineLanguageTools(
         val session = GeminiLiveDubbing(
             apiKey = geminiKey,
             onStatus = { message ->
-                geminiKeyStatus = message
-                val stopped = message.contains("ناموفق") || message.contains("بسته شد") || message.contains("بستن نشست")
-                if (stopped) onGeminiToggle(false)
-                onGeminiStateChange(geminiKey.isNotBlank(), !stopped, message)
-                status = message
+                // OkHttp callbacks run on background threads; update Compose state on main.
+                mainHandler.post {
+                    geminiKeyStatus = message
+                    val stopped = message.contains("ناموفق") || message.contains("بسته شد") || message.contains("بستن نشست")
+                    if (stopped) onGeminiToggle(false)
+                    onGeminiStateChange(geminiKey.isNotBlank(), !stopped, message)
+                    status = message
+                }
             },
             onTranscript = { transcript ->
-                recognizedText = transcript
-                onGeminiTranscript(transcript)
+                mainHandler.post {
+                    recognizedText = transcript
+                    onGeminiTranscript(transcript)
+                }
             }
         )
         try {
@@ -180,7 +188,10 @@ fun OfflineLanguageTools(
             throw cancelled
         } catch (e: Exception) {
             session.close()
-            geminiKeyStatus = "اتصال Gemini Live ناموفق: ${e.localizedMessage ?: "خطای شبکه یا API"}"
+            val detail = e.localizedMessage ?: "خطای شبکه یا API"
+            geminiKeyStatus = if (detail.contains("Unable to resolve host", ignoreCase = true) || detail.contains("UnknownHost", ignoreCase = true))
+                "DNS گوشی سرور Gemini را پیدا نکرد؛ اینترنت، DNS خصوصی یا VPN را بررسی کنید. کلید API محفوظ است."
+            else "اتصال Gemini Live ناموفق: $detail"
             useGemini = false
             onGeminiToggle(false)
             onGeminiStateChange(geminiKey.isNotBlank(), false, geminiKeyStatus)
@@ -612,7 +623,10 @@ fun OfflineLanguageTools(
                             geminiKeyStatus = "اتصال به Gemini Live موفق است؛ نشست آزمایشی برقرار شد."
                             status = "Gemini Live آماده دریافت صدای شبکه است."
                         } catch (e: Exception) {
-                            geminiKeyStatus = "اتصال Gemini ناموفق: ${e.localizedMessage ?: "خطای ناشناخته"}"
+                            val detail = e.localizedMessage ?: "خطای ناشناخته"
+                            geminiKeyStatus = if (detail.contains("Unable to resolve host", ignoreCase = true) || detail.contains("UnknownHost", ignoreCase = true))
+                                "DNS گوشی به سرور Gemini دسترسی ندارد؛ اینترنت، DNS خصوصی یا VPN را بررسی کنید. کلید ذخیره‌شده حذف نشده است."
+                            else "اتصال Gemini ناموفق: $detail"
                         } finally {
                             testingGemini = false
                             onGeminiStateChange(geminiKey.isNotBlank(), useGemini, geminiKeyStatus)
