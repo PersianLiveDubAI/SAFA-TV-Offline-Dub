@@ -62,15 +62,15 @@ import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 
-// Velvet indigo / sapphire palette with layered gradients for a dimensional finish.
-private val Navy = Color(0xFF100B2B)
-private val Blue = Color(0xFF28205A)
-private val Glass = Color(0xCC493A91)
-private val Gold = Color(0xFFC7B8FF)
-private val Pale = Color(0xFFF2EEFF)
-private val Muted = Color(0xFFB8AEDB)
-private val VelvetViolet = Color(0xFF7656C8)
-private val VelvetBlue = Color(0xFF344FAD)
+// Crystal-violet velvet with metallic gold typography and highlights.
+private val Navy = Color(0xFF100821)
+private val Blue = Color(0xFF241044)
+private val Glass = Color(0xCC55318A)
+private val Gold = Color(0xFFFFD76A)
+private val Pale = Color(0xFFFFF4D6)
+private val Muted = Color(0xFFD0BCEB)
+private val Crystal = Color(0xFF8D62D8)
+private val DeepViolet = Color(0xFF190D32)
 
 private data class SavedPlaylist(val name: String, val address: String)
 
@@ -80,20 +80,19 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-        window.statusBarColor = android.graphics.Color.rgb(3, 27, 43)
-        window.navigationBarColor = android.graphics.Color.rgb(3, 27, 43)
+        window.statusBarColor = android.graphics.Color.rgb(16, 8, 33)
+        window.navigationBarColor = android.graphics.Color.rgb(16, 8, 33)
         setContent { SafaTheme { SafaTvApp() } }
     }
 }
 
 @Composable
 private fun SafaTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = darkColorScheme(
-        primary = Gold, secondary = Color(0xFF9C8AE8), tertiary = VelvetBlue,
-        background = Navy, surface = Blue, surfaceVariant = Color(0xFF39306D),
-        onPrimary = Navy, onSecondary = Pale, onBackground = Pale, onSurface = Pale,
-        onSurfaceVariant = Muted, outline = Color(0xFF7869B7)
-    ), content = content)
+    MaterialTheme(colorScheme = darkColorScheme(primary = Gold, secondary = Crystal,
+        tertiary = Color(0xFFB98BFF), background = Navy, surface = Blue,
+        surfaceVariant = Color(0xFF38205E), onPrimary = DeepViolet,
+        onBackground = Pale, onSurface = Pale, onSurfaceVariant = Muted,
+        outline = Color(0xFF9A78C7)), content = content)
 }
 
 @Composable
@@ -114,7 +113,7 @@ private fun SafaTvApp() {
 private fun ActivationScreen(onActivated: () -> Unit) {
     var password by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF58419D), Navy, Color(0xFF08061B)))).padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF633AA0), Color(0xFF29134C), Navy))).padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Text("فعال‌سازی صفا تی‌وی", color = Gold, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
         Text("برای ورود، رمز فعال‌سازی را وارد کنید.", color = Pale, fontSize = 14.sp)
@@ -133,12 +132,12 @@ private fun SafaTvMainApp() {
     val player = remember {
         // Larger buffers and longer network timeouts help streams survive unstable/slow links.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(60_000, 300_000, 15_000, 30_000)
+            .setBufferDurationsMs(20_000, 120_000, 5_000, 12_000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val httpFactory = DefaultHttpDataSource.Factory()
             .setConnectTimeoutMs(60_000)
-            .setReadTimeoutMs(180_000)
+            .setReadTimeoutMs(120_000)
             .setAllowCrossProtocolRedirects(true)
             .setUserAgent("SAFA-TV/1.2 (Android)")
         ExoPlayer.Builder(context)
@@ -278,7 +277,7 @@ private fun SafaTvMainApp() {
     }
 
     CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl) {
-        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF09071C), Color(0xFF30245F), Color(0xFF51409A), Color(0xFF211A4B), Color(0xFF08061B))))
+        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF160A2B), Color(0xFF462078), Color(0xFF8A5BCB), Color(0xFF321653), Color(0xFF100821))))
             .drawBehind {
                 val goldPath = Path().apply {
                     moveTo(size.width * .04f, size.height * .18f)
@@ -317,7 +316,7 @@ private fun SafaTvMainApp() {
                         CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
                         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(9.dp)) {
                             Column(Modifier.weight(0.22f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
-                                .background(Brush.linearGradient(listOf(Color(0xFFE0D5FF), Color(0xFF7656C8), Color(0xFF252052)))).border(1.5.dp, Gold.copy(alpha=.85f), RoundedCornerShape(18.dp)).padding(6.dp)) {
+                                .background(Brush.linearGradient(listOf(Color(0xFFD5B8FF), Color(0xFF6A3E9D), Color(0xFF1B0C35)))).border(1.5.dp, Gold.copy(alpha=.85f), RoundedCornerShape(18.dp)).padding(6.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
                                     Image(painter = painterResource(id = R.drawable.safa_logo), contentDescription = "نشان صفا تی‌وی",
                                         modifier = Modifier.size(38.dp).clip(RoundedCornerShape(9.dp)))
@@ -358,7 +357,7 @@ private fun SafaTvMainApp() {
                                                 try { player.setMediaItem(MediaItem.fromUri(c.streamUrl)); player.prepare(); player.playWhenReady=true }
                                                 catch (_: Exception) { status="نشانی این شبکه معتبر نیست." }
                                             }.padding(horizontal=3.dp, vertical=1.dp), verticalAlignment=Alignment.CenterVertically) {
-                                            Box(Modifier.size(25.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Color(0xFFF0E8FF), Color(0xFF5945A7)))), contentAlignment=Alignment.Center) {
+                                            Box(Modifier.size(25.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Color(0xFFFFD76A), Color(0xFF6C43A5)))), contentAlignment=Alignment.Center) {
                                                 if (!c.logoUrl.isNullOrBlank()) {
                                                     AsyncImage(model=c.logoUrl, contentDescription=c.name, modifier=Modifier.fillMaxSize().clip(CircleShape))
                                                 } else Icon(Icons.Default.Tv, null, tint=Gold, modifier=Modifier.size(15.dp))
@@ -451,8 +450,8 @@ private fun SafaTvMainApp() {
     volume:Float, onVolumeChange:(Float)->Unit
 ) {
     var newCategory by remember { mutableStateOf("") }
-    Column(modifier.fillMaxSize().shadow(18.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Color(0xEEE0D5FF), Color(0xDD5945A7), Color(0xEE171238))))
-        .border(1.5.dp, Color(0xFFB8FFFF).copy(alpha=.9f), RoundedCornerShape(20.dp)).padding(12.dp)) {
+    Column(modifier.fillMaxSize().shadow(18.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Color(0xEEDCCBFF), Color(0xDD65419C), Color(0xEE1A0B32))))
+        .border(1.5.dp, Color(0xFFFFD76A).copy(alpha=.9f), RoundedCornerShape(20.dp)).padding(12.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically) {
             Text("ابزارها و تنظیمات", color=Gold, fontSize=19.sp, fontWeight=FontWeight.Bold, modifier=Modifier.weight(1f))
             OutlinedButton(onClick=onBack) { Icon(Icons.Default.ArrowBack, null); Text("بازگشت") }
@@ -538,32 +537,68 @@ private fun writeSavedPlaylists(context: android.content.Context, items: List<Sa
 }
 
 private object M3uParser {
-    fun fromUrl(address:String):List<TvChannel> {
-        require(address.startsWith("http://") || address.startsWith("https://")) { "آدرس باید http یا https باشد." }
-        val c=URL(address).openConnection() as HttpURLConnection
-        c.connectTimeout=20000; c.readTimeout=30000; c.setRequestProperty("User-Agent","SAFA-TV/1.0")
-        return try { parse(c.inputStream.bufferedReader().use { it.readLines() }, address) } finally { c.disconnect() }
+    private const val MAX_PLAYLIST_BYTES = 32L * 1024L * 1024L
+
+    fun fromUrl(address: String): List<TvChannel> {
+        require(address.startsWith("http://", true) || address.startsWith("https://", true)) {
+            "آدرس باید با http یا https شروع شود."
+        }
+        var last: Exception? = null
+        for (attempt in 0 until 3) {
+            var connection: HttpURLConnection? = null
+            try {
+                val c = (URL(address).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 60_000
+                    readTimeout = 90_000
+                    instanceFollowRedirects = true
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "SAFA-TV/1.3 (Android)")
+                    setRequestProperty("Accept", "application/vnd.apple.mpegurl, audio/x-mpegurl, */*")
+                    setRequestProperty("Cache-Control", "no-cache")
+                }
+                connection = c
+                c.connect()
+                val code = c.responseCode
+                if (code !in 200..299) throw IllegalStateException("سرور فهرست پاسخ $code داد")
+                val length = c.contentLengthLong
+                if (length > MAX_PLAYLIST_BYTES) throw IllegalStateException("حجم فهرست M3U بیش از حد مجاز است.")
+                return c.inputStream.bufferedReader(Charsets.UTF_8).use { reader -> parse(reader, address) }
+            } catch (e: Exception) {
+                last = e
+                if (attempt < 2) Thread.sleep(1000L * (attempt + 1))
+            } finally { connection?.disconnect() }
+        }
+        throw IllegalStateException("دریافت M3U پس از ۳ تلاش ناموفق بود: ${last?.localizedMessage ?: "خطای شبکه"}", last)
     }
-    fun fromUri(context:android.content.Context, uri:Uri):List<TvChannel> =
-        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { parse(it.readLines(), uri.toString()) }
+
+    fun fromUri(context: android.content.Context, uri: Uri): List<TvChannel> =
+        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { parse(it, uri.toString()) }
             ?: throw IllegalStateException("فایل قابل خواندن نیست")
-    private fun parse(lines:List<String>, source:String):List<TvChannel> {
-        val out= mutableListOf<TvChannel>(); var name="شبکه"; var logo:String?=null
-        lines.forEach { raw ->
-            val line=raw.trim()
+
+    private fun parse(reader: java.io.BufferedReader, source: String): List<TvChannel> {
+        val out = mutableListOf<TvChannel>()
+        var name = "شبکه"
+        var logo: String? = null
+        var lineCount = 0
+        while (true) {
+            val raw = reader.readLine() ?: break
+            lineCount++
+            if (lineCount > 500_000) throw IllegalStateException("تعداد خطوط فهرست بیش از حد مجاز است.")
+            val line = raw.trim().removePrefix("\uFEFF")
             when {
-                line.startsWith("#EXTINF",true) -> {
-                    name=line.substringAfterLast(',').trim().ifBlank{"شبکه"}
-                    logo=Regex("""tvg-logo="([^"]+)"""").find(line)?.groupValues?.getOrNull(1)
+                line.startsWith("#EXTINF", true) -> {
+                    name = line.substringAfterLast(',').trim().ifBlank { "شبکه" }
+                    logo = Regex("""tvg-logo="([^"]+)"""").find(line)?.groupValues?.getOrNull(1)
                 }
                 line.isNotBlank() && !line.startsWith("#") -> {
-                    val stream=if(line.startsWith("http://")||line.startsWith("https://")) line else Uri.parse(source).let { base ->
-                        try { URL(URL(source), line).toString() } catch (_:Exception) { line }
-                    }
-                    out += TvChannel(name, stream, logo, source); name="شبکه"; logo=null
+                    val stream = if (line.startsWith("http://", true) || line.startsWith("https://", true)) line
+                    else try { URL(URL(source), line).toString() } catch (_: Exception) { line }
+                    out += TvChannel(name, stream, logo, source)
+                    name = "شبکه"; logo = null
                 }
             }
         }
+        if (out.isEmpty()) throw IllegalStateException("هیچ نشانی شبکه‌ای در فهرست M3U پیدا نشد.")
         return out
     }
 }

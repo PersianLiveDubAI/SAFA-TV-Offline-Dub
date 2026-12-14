@@ -56,8 +56,8 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
-private val OfflineGold = androidx.compose.ui.graphics.Color(0xFFC7B8FF)
-private val OfflineSoft = androidx.compose.ui.graphics.Color(0xFFF2EEFF)
+private val OfflineGold = androidx.compose.ui.graphics.Color(0xFFFFD76A)
+private val OfflineSoft = androidx.compose.ui.graphics.Color(0xFFFFF4D6)
 private const val SAMPLE_RATE = 16000
 private const val WHISPER_DIR = "safa-whisper-tiny-multilingual"
 private const val PERSIAN_TTS_DIR = "vits-piper-fa_IR-gyro-medium"
@@ -108,7 +108,7 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
         val w = whisperFilesDir()
         if (File(w, "tiny-encoder.int8.onnx").length() > 10_000_000 && File(w, "tiny-decoder.int8.onnx").length() > 80_000_000 && File(w, "tiny-tokens.txt").length() > 700_000) {
             modelReady = true
-            speechStatus = "مدل چندزبانه Whisper نصب است؛ تشخیص بدون اینترنت انجام می‌شود."
+            speechStatus = "مدل چندزبانه Whisper نصب است؛ تشخیص محلی و بدون اینترنت انجام می‌شود."
         } else { w.deleteRecursively() }
         val v = voiceFilesDir()
         if (File(v, "fa_IR-gyro-medium.onnx").length() > 1_000_000 && File(v, "tokens.txt").length() > 100 && File(v, "espeak-ng-data").isDirectory && File(v, "espeak-ng-data").list()?.isNotEmpty() == true) {
@@ -233,7 +233,15 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
                     .build()
             )
             try {
-                translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
+                val manager = RemoteModelManager.getInstance()
+                val sourceModel = TranslateRemoteModel.Builder(language.translateCode).build()
+                val persianModel = TranslateRemoteModel.Builder(TranslateLanguage.PERSIAN).build()
+                val ready = manager.isModelDownloaded(sourceModel).await() &&
+                    manager.isModelDownloaded(persianModel).await()
+                check(ready) {
+                    "مدل ترجمه ${language.title} یا فارسی نصب نیست. ابتدا هر دو مدل را با اینترنت دانلود کنید."
+                }
+                // Never attempt a network download during an offline dubbing session.
                 translator.translate(sourceText).await()
             } finally { translator.close() }
         }
@@ -251,7 +259,7 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
         speechStatus = "Whisper مستقل و آفلاین فعال است (${language.title})."
         voiceStatus = "Piper فارسی فعال است؛ مستقل از موتور گفتار گوشی."
         listening = true
-        status = "میکروفون فعال است؛ گفتار پس از مکث کوتاه پردازش می‌شود."
+        status = "ورودی میکروفون فعال است؛ گفتار پس از مکث کوتاه پردازش می‌شود."
         val minBytes = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         check(minBytes > 0) { "گوشی نرخ نمونه‌برداری ۱۶ کیلوهرتز را پشتیبانی نکرد؛ لطفاً نسخه سازگار با گوشی ساخته شود." }
         val recorder = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBytes * 2, SAMPLE_RATE * 4))
@@ -330,7 +338,7 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
         ) { done, total -> speechProgress = if (total > 0) (0.82f * done.toFloat() / total).coerceIn(0f, 0.82f) else 0f }
         speechProgress = 0.86f
         speechStatus = "دانلود کامل شد؛ در حال استخراج فایل‌های Whisper…"
-        extractTarBz2(archive, staging)
+        extractTarBz2(archive, staging) { name, bytes -> speechStatus = "در حال استخراج Whisper: $name (${bytes / (1024 * 1024)} مگابایت)" }
         speechProgress = 0.92f
         val encoder = staging.walkTopDown().firstOrNull { it.name == "tiny-encoder.int8.onnx" }
             ?: error("فایل encoder در بسته Whisper پیدا نشد")
@@ -359,7 +367,7 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
         }
         voiceProgress = 0.86f
         voiceStatus = "دانلود کامل شد؛ در حال استخراج صدای Gyro…"
-        extractTarBz2(archive, staging)
+        extractTarBz2(archive, staging) { name, bytes -> voiceStatus = "در حال استخراج Piper/Gyro: $name (${bytes / (1024 * 1024)} مگابایت)" }
         voiceProgress = 0.92f
         val model = staging.walkTopDown().firstOrNull { it.name == "fa_IR-gyro-medium.onnx" }
             ?: error("فایل صدای Gyro در بسته دانلودشده پیدا نشد")
@@ -412,8 +420,8 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Text("تشخیص گفتار و دوبلهٔ کاملاً آفلاین", color = OfflineGold, fontSize = 16.sp)
-        Text("تشخیص گفتار با Whisper چندزبانه و صدای فارسی با Piper انجام می‌شود؛ به موتور سامسونگ یا سرویس گفتار آنلاین وابسته نیست.", color = OfflineSoft, fontSize = 14.sp)
+        Text("تشخیص گفتار و ترجمه/صداسازی آفلاین", color = OfflineGold, fontSize = 16.sp)
+        Text("نسخه فعلی صدای محیط را از میکروفون می‌گیرد، با Whisper تشخیص می‌دهد، با مدل ترجمه نصب‌شده ترجمه می‌کند و با صدای فارسی Piper/Gyro پخش می‌کند. دریافت مستقیم صدای داخلی پخش‌کننده شبکه هنوز پیاده‌سازی نشده است.", color = OfflineSoft, fontSize = 14.sp)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             items(languages) { item ->
                 FilterChip(selected = selected == item, onClick = { selected = item }, label = { Text(item.title, fontSize = 14.sp) })
@@ -454,7 +462,7 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
         if (downloadingSpeech) {
             if (speechProgress > 0f) LinearProgressIndicator(progress = { speechProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
             else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            Text(if (speechProgress > 0f) if (speechProgress < 0.82f) "دریافت Whisper: ${(speechProgress / 0.82f * 100).toInt()}٪" else if (speechProgress < 0.96f) "استخراج و بررسی Whisper…" else "نصب نهایی Whisper…" else "در حال دانلود Whisper…", color = OfflineGold, fontSize = 14.sp)
+            Text(if (speechProgress > 0f) if (speechProgress < 0.82f) "دریافت Whisper: ${(speechProgress / 0.82f * 100).toInt()}٪" else if (speechProgress < 0.96f) "استخراج و بررسی فایل‌های بزرگ Whisper؛ ممکن است چند دقیقه طول بکشد…" else "انتقال امن و نصب نهایی Whisper…" else "در حال دانلود Whisper…", color = OfflineGold, fontSize = 14.sp)
         }
         HorizontalDivider(color = OfflineGold.copy(alpha = .5f))
         Text("۲) دانلود صدای فارسی Piper", color = OfflineGold, fontSize = 14.sp)
@@ -473,7 +481,7 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
         if (downloadingVoice) {
             if (voiceProgress > 0f) LinearProgressIndicator(progress = { voiceProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
             else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            Text(if (voiceProgress > 0f) if (voiceProgress < 0.82f) "دریافت صدای Gyro: ${(voiceProgress / 0.82f * 100).toInt()}٪" else if (voiceProgress < 0.96f) "استخراج و بررسی صدای Gyro…" else "نصب نهایی صدای Gyro…" else "در حال دانلود صدای Gyro…", color = OfflineGold, fontSize = 14.sp)
+            Text(if (voiceProgress > 0f) if (voiceProgress < 0.82f) "دریافت صدای Gyro: ${(voiceProgress / 0.82f * 100).toInt()}٪" else if (voiceProgress < 0.96f) "استخراج فایل‌های Piper/Gyro؛ ممکن است چند دقیقه طول بکشد…" else "انتقال امن و نصب نهایی صدای Gyro…" else "در حال دانلود صدای Gyro…", color = OfflineGold, fontSize = 14.sp)
         }
         HorizontalDivider(color = OfflineGold.copy(alpha = .5f))
         Text("دانلود زبان‌های ترجمه به فارسی", color = OfflineGold, fontSize = 14.sp)
@@ -516,8 +524,12 @@ fun OfflineLanguageTools(offlineDub: Boolean, onOfflineDubChange: (Boolean) -> U
     }
 }
 
-private fun extractTarBz2(archive: File, destination: File) {
+private fun extractTarBz2(archive: File, destination: File, onFileExtracted: (String, Long) -> Unit = { _, _ -> }) {
     require(archive.isFile && archive.length() > 1024L) { "فایل بسته دانلودشده خالی یا ناقص است." }
+    val usable = destination.parentFile?.usableSpace ?: 0L
+    require(usable == 0L || usable > maxOf(archive.length() * 2L, 128L * 1024L * 1024L)) {
+        "فضای خالی حافظه برای استخراج کافی نیست؛ حداقل ${maxOf(archive.length() * 2L, 128L * 1024L * 1024L) / (1024 * 1024)} مگابایت فضای خالی لازم است."
+    }
     FileInputStream(archive).use { input ->
         val magic = ByteArray(3)
         require(input.read(magic) == 3 && magic[0] == 'B'.code.toByte() && magic[1] == 'Z'.code.toByte() && magic[2] == 'h'.code.toByte()) {
@@ -526,13 +538,13 @@ private fun extractTarBz2(archive: File, destination: File) {
     }
     val root = destination.canonicalFile
     root.mkdirs()
-    var extractedEntries = 0
-    TarArchiveInputStream(BZip2CompressorInputStream(FileInputStream(archive))).use { tar ->
+    var extractedFiles = 0
+    TarArchiveInputStream(BZip2CompressorInputStream(FileInputStream(archive), true)).use { tar ->
         var entry = tar.nextTarEntry
         while (entry != null) {
-            extractedEntries++
             val out = File(root, entry.name).canonicalFile
             require(out.path.startsWith(root.path + File.separator) || out == root) { "مسیر نامعتبر در فایل فشرده" }
+            require(tar.canReadEntryData(entry)) { "فایل ${entry.name} در آرشیو قابل خواندن نیست." }
             if (entry.isDirectory) {
                 out.mkdirs()
             } else {
@@ -540,9 +552,12 @@ private fun extractTarBz2(archive: File, destination: File) {
                 // copyTo() drains every following TAR entry, so extraction appears to
                 // reach 100% and then leaves missing/corrupt model files. Copy exactly
                 // this entry's declared size before advancing to the next entry.
-                require(entry.isFile) { "نوع فایل پشتیبانی‌نشده در آرشیو: ${entry.name}" }
+                require(entry.isFile && !entry.isSymbolicLink && !entry.isLink) { "نوع فایل پشتیبانی‌نشده در آرشیو: ${entry.name}" }
+                require(entry.size >= 0L && entry.size <= 2L * 1024L * 1024L * 1024L) { "اندازه فایل ${entry.name} نامعتبر است." }
                 out.parentFile?.mkdirs()
                 var remaining = entry.size
+                var written = 0L
+                var lastReport = 0L
                 FileOutputStream(out).use { output ->
                     val buffer = ByteArray(64 * 1024)
                     while (remaining > 0L) {
@@ -550,15 +565,22 @@ private fun extractTarBz2(archive: File, destination: File) {
                         if (read < 0) throw IllegalStateException("فایل ${entry.name} در آرشیو ناقص است.")
                         output.write(buffer, 0, read)
                         remaining -= read
+                        written += read
+                        if (written - lastReport >= 8L * 1024L * 1024L) {
+                            onFileExtracted(entry.name, written)
+                            lastReport = written
+                        }
                     }
                     output.fd.sync()
                 }
+                extractedFiles++
+                onFileExtracted(entry.name, entry.size)
             }
             entry = tar.nextTarEntry
         }
     }
-    require(extractedEntries > 0 && destination.walkTopDown().any { it.isFile }) {
-        "آرشیو باز شد اما هیچ فایل قابل استفاده‌ای از آن استخراج نشد."
+    require(extractedFiles > 0 && destination.walkTopDown().any { it.isFile && it.length() > 0L }) {
+        "استخراج آرشیو تمام شد اما هیچ فایل معتبری ایجاد نشد؛ بسته را دوباره دریافت کنید."
     }
 }
 
