@@ -1,6 +1,26 @@
-# SAFA TV Offline Dub — 0.4.9
+# SAFA TV Offline Dub — 0.6.0
 
-Android IPTV player with multilingual offline speech recognition, Persian offline speech synthesis, and on-device translation-to-Persian.
+Android IPTV player with Gemini Live online speech-to-speech Persian dubbing and a local Whisper + ML Kit + Piper/Gyro offline dubbing path.
+
+## Changes in 0.6.0
+
+- Replaced the previous Gemini text-only translation toggle with a Gemini Live WebSocket speech-to-speech session using `models/gemini-3.8-live`.
+- Added a Media3 PCM tap in the decoded ExoPlayer audio path. The live engine receives 16 kHz mono PCM from the selected M3U stream and plays returned 24 kHz Persian audio; the TV stream is ducked while Live mode is enabled.
+- Reworked offline dubbing to consume the same internal player-audio tap instead of the microphone. Whisper recognition continues receiving audio while a background worker translates with already-downloaded ML Kit models and speaks with local Piper/Gyro.
+- Kept a bounded phrase queue, adaptive VAD threshold, 240 ms pre-roll, approximately 480 ms end-of-speech silence, and 6-second maximum recognition segments to control latency and memory use.
+- Added OkHttp WebSocket transport for Gemini Live and a connection test that verifies the Live session handshake, not merely a text-generation request.
+- Removed the microphone permission because the dubbing source is now the player's decoded PCM audio.
+
+**Important limitations:** A successful Live handshake proves API access, not uninterrupted dubbing quality. Gemini Live requires a working internet connection and can still be delayed by network jitter, API quotas, model response time, and device audio scheduling. Offline mode depends on Whisper/Piper assets and pre-downloaded ML Kit language models; if processing falls behind, the bounded queues may drop audio segments rather than accumulate unbounded delay. Digital player audio is already isolated from room echo, so microphone AEC/AGC/NoiseSuppressor effects are not used in this internal-audio path. The app source has not been built with Gradle or tested on a physical device in this environment.
+
+## Changes in 0.5.0
+
+- Added a Gemini connection indicator and enable/disable switch over the main player. The indicator distinguishes not configured, pending/test-needed, successful, and failed connection states.
+- Added an explicit API connection test that sends a short translation request and displays the actual HTTP/API error returned by Gemini.
+- API-key saving now uses a synchronous preference commit and verifies that the encrypted key can immediately be decrypted. If Android restored encrypted preferences without the matching Keystore key, the stale encrypted entry is cleared instead of silently appearing saved.
+- The Gemini key remains encrypted with Android Keystore AES/GCM. In this historical 0.5.0 release, Gemini was a text-translation service; version 0.6.0 adds a separate Gemini Live speech-to-speech engine.
+
+**Historical 0.5.0 limitation:** Gemini translated completed text segments; the app captured the microphone and paused capture during processing. Direct ExoPlayer audio capture and continuous streaming were not implemented in that release. Version 0.6.0 adds the separate Gemini Live WebSocket path and a decoded-player PCM tap.
 
 ## Changes in 0.4.6
 
@@ -37,7 +57,7 @@ Android IPTV player with multilingual offline speech recognition, Persian offlin
 - **Persian voice:** sherpa-onnx VITS using Piper `fa_IR-gyro-medium`. The voice and phonemizer data are downloaded once and run locally, independent of Android/Samsung TTS.
 - **Translation:** existing Google ML Kit Translate workflow retained. Translation models are downloaded per source language and then work offline.
 
-The first download of speech, voice, and translation models requires an internet connection. After download, speech recognition, Persian speech generation, and translation work offline. Important: the current dubbing input is the device microphone. Capturing the IPTV player’s internal audio directly is not implemented in this project version, so this is not yet automatic in-player dubbing.
+The first download of speech, voice, and translation models requires an internet connection. After download, speech recognition, Persian speech generation, and translation work offline. In version 0.6.0, dubbing input is tapped from decoded ExoPlayer PCM audio rather than the device microphone.
 
 ## Build
 
@@ -49,7 +69,7 @@ gradle assembleDebug
 
 ## Important testing note
 
-This source update has not been built with Android Gradle Plugin or tested on a physical Android phone in this environment. Validate dependency resolution, model downloads, microphone capture, translation, and audio playback on the target device before distributing an APK. Whisper Tiny and neural Persian TTS can be CPU-intensive on entry-level phones.
+This source update has not been built with Android Gradle Plugin or tested on a physical Android phone in this environment. Validate dependency resolution, model downloads, player PCM tapping, translation, WebSocket streaming, and audio playback on the target device before distributing an APK. Whisper Tiny and neural Persian TTS can be CPU-intensive on entry-level phones.
 
 The activation key is embedded in the app for local gating only; it is not a secure licensing system and can be extracted from a modified APK.
 
@@ -95,3 +115,15 @@ The activation key is embedded in the app for local gating only; it is not a sec
 - سرعت Piper/Gyro به 1.04 و silenceScale به 0.05 تنظیم شد؛ سکوت انتهایی طولانی خروجی هم با حفظ 100 میلی‌ثانیه دنباله طبیعی صدا کوتاه می‌شود و بافر پخش TTS کوچک‌تر شد.
 
 **محدودیت مهم:** Gemini در این نسخه متن تشخیص‌داده‌شده را ترجمه می‌کند؛ تشخیص گفتار همچنان Whisper محلی و تولید صدای فارسی همچنان Piper/Gyro محلی است. این نسخه هنوز Gemini Live یا تبدیل مستقیم صدای شبکه به صدای فارسی را پیاده‌سازی نمی‌کند. ضبط میکروفون در زمان تشخیص/ترجمه/پخش دوبله متوقف می‌شود، بنابراین گفتار هم‌زمان ممکن است از دست برود. صدای داخلی ExoPlayer نیز هنوز به موتور دوبله وصل نشده است.
+
+
+## نسخه 0.5.0\n- نمایش وضعیت اتصال Gemini و کلید روشن/خاموش در صفحه اصلی پخش؛\n- افزودن آزمایش واقعی API و نمایش خطای برگشتی؛\n- ذخیره هم‌زمان کلید رمزگذاری‌شده و بررسی بازیابی آن؛ پاک‌سازی داده رمزگذاری ناسازگار با Android Keystore؛\n- Gemini فقط ترجمه متن را انجام می‌دهد؛ تشخیص Whisper و صداسازی Piper/Gyro محلی‌اند و دوبله پیوسته بدون مکث هنوز پیاده‌سازی نشده است.\n
+## نسخه 0.6.0 – دوبله زنده آنلاین و مسیر آفلاین از صدای شبکه
+- افزودن PCM Tap به مسیر صوتی رمزگشایی‌شده ExoPlayer؛
+- اتصال WebSocket به Gemini Live با مدل `gemini-3.8-live`؛
+- ارسال صوت 16kHz mono و پخش خروجی 24kHz؛
+- دریافت پیوسته صدای شبکه برای Whisper آفلاین، با پردازش تشخیص/ترجمه/صداسازی در worker جداگانه؛
+- حذف وابستگی مسیر دوبله به میکروفون؛
+- صف محدود برای کنترل تأخیر و جلوگیری از مصرف نامحدود حافظه.
+
+توجه: به‌علت وابستگی دوبله آنلاین به اینترنت و زمان پاسخ مدل، بدون قطعی بودن آن قابل تضمین نیست. سورس این نسخه در این محیط با Gradle کامپایل و روی گوشی تست نشده است.
