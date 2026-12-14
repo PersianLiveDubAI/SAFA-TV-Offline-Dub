@@ -1,38 +1,30 @@
-# SAFA TV Offline Dub 0.8.1
+# SAFA TV Offline Dub 0.8.4
 
-Android IPTV player with Gemini Live Persian dubbing and a separate offline Whisper + ML Kit + Piper/Gyro dubbing path.
+Android IPTV player with Gemini Live Persian speech translation/dubbing and a separate offline Whisper + ML Kit + Piper/Gyro dubbing path.
 
-## Changes in 0.8.1
-- Switched the online speech path to the dedicated `gemini-3.5-live-translate-preview` model and explicitly set Persian (`fa`) as the target language with target-language audio echo enabled.
-- Coalesced ExoPlayer's small decoded PCM callbacks into 100 ms mono PCM16/16 kHz frames before sending them to Gemini Live.
-- Added a 200 ms startup prebuffer and a larger FIFO AudioTrack buffer for returned PCM16/24 kHz audio to reduce initial underruns and fragmented playback.
-- Removed premature UI state changes from WebSocket status callbacks; the UI only marks the session connected after `setupComplete` and successful `connect()`.
-- Preserved encrypted API-key ciphertext if Android Keystore cannot decrypt it; the app now reports the recovery problem rather than silently deleting the saved key.
-- Increased IPTV buffering for unstable connections, added 10 retries for recoverable load errors, and included DASH and RTSP Media3 modules in addition to HLS/progressive playback.
-- Bumped Android version to 0.8.1 (versionCode 32).
+## Version 0.8.4 changes
+- Corrected the online model/endpoint mismatch. This app stores a Gemini Developer API key and connects to `generativelanguage.googleapis.com`; it now uses `models/gemini-3.5-live-translate-preview`, which is documented for the Gemini API Live WebSocket. Gemini 4 Live Translate uses the Vertex/Google Cloud endpoint and OAuth bearer authentication, so it is not interchangeable with this API-key connection.
+- Moved `inputAudioTranscription`, `outputAudioTranscription`, and `translationConfig` into the `generationConfig` shape documented for the Gemini API WebSocket Live Translate example.
+- Set Persian (`fa`) as the translation target and enabled separate source/translated transcript output. Target-language echo is enabled so Persian-language programs do not become silent.
+- Added one clean retry for transient network/setup timeouts; authentication, permission, model, and quota errors are surfaced instead of repeatedly retrying.
+- Bounded the outgoing audio-task queue to prevent network backpressure from building an ever-growing delay.
+- Serialized AudioTrack interruption flushes with PCM writes to avoid races that could chop translated audio.
+- Corrected the UI labels: source transcript is identified as source text; translated transcript is identified as Persian subtitle/dub text.
+- Removed a misleading fixed male/female selector: the API-key Live Translate model follows the original speaker's voice characteristics rather than guaranteeing a selected gender.
+- Bumped Android version to 0.8.4 (versionCode 35).
+
+## Online audio path
+ExoPlayer decoded audio -> mono PCM16/16 kHz tap -> 100 ms frames -> Gemini Live speech-to-speech translation -> Persian output transcript + PCM16/24 kHz translated audio -> AudioTrack.
+
+The online path uses Gemini's speech-to-speech translation and its output transcription. It is not a separate local Whisper/ML Kit/Piper chain. The offline path remains independent and requires the Whisper, ML Kit language, and Persian Piper/Gyro models to be downloaded first.
 
 ## Important limitations
-- The app still depends on the provider's stream being reachable and using a supported codec/protocol. No player can guarantee every IPTV source will play on every weak network. The larger buffer trades startup delay and memory for fewer stalls.
-- Gemini Live requires internet, a valid API key, model availability, and quota. A successful WebSocket setup does not guarantee uninterrupted translation or speech generation.
-- The online pipeline uses Gemini's speech-to-speech translation and its output transcription for Persian captions; it is not a separate local Whisper/ML Kit/Piper chain.
-- Offline dubbing remains separate and requires the Whisper, ML Kit language, and Persian Piper/Gyro models to be downloaded first.
+- Gemini Live requires internet, a valid API key, model access, and quota. A successful WebSocket handshake alone does not guarantee continuous translated audio.
+- Live translation quality and latency depend on network quality, service capacity, source audio quality, and quota. The app can retry transient connection failures but cannot guarantee uninterrupted service.
+- The source IPTV provider must be reachable and use a supported codec/protocol. Larger IPTV buffers reduce some stalls but increase startup delay and memory use.
 - Hardware microphone noise suppression/echo cancellation does not apply to decoded digital IPTV audio; the app processes ExoPlayer's PCM stream directly.
-- This archive is source code, not an installable APK. It must be built with JDK 17 and Android SDK 35. The project does not include a Gradle wrapper.
-- No APK build or physical-device test was performed in this environment.
+- This archive is source code, not an installable APK. Build with JDK 17 and Android SDK 35. The project does not include a Gradle wrapper.
+- APK build and physical-device testing have not been performed in this environment.
 
 ## Build
 Open the project in Android Studio with JDK 17 and Android SDK 35, then run `assembleDebug`.
-
-
-## نسخه 0.8.2
-- مهاجرت موتور ترجمه زنده به Gemini 4 Live Translate برای خروجی گفتاربه‌گفتار فارسی.
-- فعال‌سازی رونوشت ورودی و خروجی؛ متن ورودی و ترجمه فارسی جداگانه برای زیرنویس ارسال می‌شوند.
-- انتخاب صدای دوبله مرد (Puck) یا زن (Kore) در تنظیمات آنلاین.
-- کنترل مستقل بلندی صدای اصلی شبکه و صدای دوبله فارسی آنلاین.
-- اعمال بلندی صدا روی AudioTrack خروجی Gemini و پاک‌کردن بافر هنگام interruption.
-
-## Version 0.8.3
-- Fixed a connection lifecycle bug: informational WebSocket status callbacks no longer toggle the Gemini switch or cancel the active setup coroutine before `setupComplete`.
-- The main player now mutes original program audio only after Gemini reports a fully established Live session; original audio remains available while setup is pending or fails.
-- Increased the Live session setup deadline to 60 seconds for slow mobile/VPN routes while retaining immediate reporting of explicit server errors.
-- Added an explicit Persian speech-translation instruction to the Gemini 4 Live Translate session setup.
