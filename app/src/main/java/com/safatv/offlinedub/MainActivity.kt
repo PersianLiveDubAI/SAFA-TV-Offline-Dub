@@ -62,12 +62,15 @@ import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 
-private val Navy = Color(0xFF061B2B)
-private val Blue = Color(0xFF07566A)
-private val Glass = Color(0xCC087F95)
-private val Gold = Color(0xFF54E8E0)
-private val Pale = Color(0xFFE1FCFF)
-private val Muted = Color(0xFF9DDDE7)
+// Velvet indigo / sapphire palette with layered gradients for a dimensional finish.
+private val Navy = Color(0xFF100B2B)
+private val Blue = Color(0xFF28205A)
+private val Glass = Color(0xCC493A91)
+private val Gold = Color(0xFFC7B8FF)
+private val Pale = Color(0xFFF2EEFF)
+private val Muted = Color(0xFFB8AEDB)
+private val VelvetViolet = Color(0xFF7656C8)
+private val VelvetBlue = Color(0xFF344FAD)
 
 private data class SavedPlaylist(val name: String, val address: String)
 
@@ -85,8 +88,12 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun SafaTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = darkColorScheme(primary = Gold, secondary = Color(0xFF36E0D0),
-        background = Navy, surface = Blue, onPrimary = Navy, onBackground = Pale, onSurface = Pale), content = content)
+    MaterialTheme(colorScheme = darkColorScheme(
+        primary = Gold, secondary = Color(0xFF9C8AE8), tertiary = VelvetBlue,
+        background = Navy, surface = Blue, surfaceVariant = Color(0xFF39306D),
+        onPrimary = Navy, onSecondary = Pale, onBackground = Pale, onSurface = Pale,
+        onSurfaceVariant = Muted, outline = Color(0xFF7869B7)
+    ), content = content)
 }
 
 @Composable
@@ -107,7 +114,7 @@ private fun SafaTvApp() {
 private fun ActivationScreen(onActivated: () -> Unit) {
     var password by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF0A5267), Navy, Color(0xFF03121F)))).padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF58419D), Navy, Color(0xFF08061B)))).padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Text("فعال‌سازی صفا تی‌وی", color = Gold, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
         Text("برای ورود، رمز فعال‌سازی را وارد کنید.", color = Pale, fontSize = 14.sp)
@@ -271,7 +278,7 @@ private fun SafaTvMainApp() {
     }
 
     CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl) {
-        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF031827), Color(0xFF087E91), Color(0xFF39C9D0), Color(0xFF06465C), Color(0xFF03121F))))
+        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF09071C), Color(0xFF30245F), Color(0xFF51409A), Color(0xFF211A4B), Color(0xFF08061B))))
             .drawBehind {
                 val goldPath = Path().apply {
                     moveTo(size.width * .04f, size.height * .18f)
@@ -310,7 +317,7 @@ private fun SafaTvMainApp() {
                         CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
                         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(9.dp)) {
                             Column(Modifier.weight(0.22f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
-                                .background(Brush.linearGradient(listOf(Color(0xFF52DDE0), Color(0xFF087C91), Color(0xFF073247)))).border(1.5.dp, Gold.copy(alpha=.85f), RoundedCornerShape(18.dp)).padding(6.dp)) {
+                                .background(Brush.linearGradient(listOf(Color(0xFFE0D5FF), Color(0xFF7656C8), Color(0xFF252052)))).border(1.5.dp, Gold.copy(alpha=.85f), RoundedCornerShape(18.dp)).padding(6.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
                                     Image(painter = painterResource(id = R.drawable.safa_logo), contentDescription = "نشان صفا تی‌وی",
                                         modifier = Modifier.size(38.dp).clip(RoundedCornerShape(9.dp)))
@@ -351,7 +358,7 @@ private fun SafaTvMainApp() {
                                                 try { player.setMediaItem(MediaItem.fromUri(c.streamUrl)); player.prepare(); player.playWhenReady=true }
                                                 catch (_: Exception) { status="نشانی این شبکه معتبر نیست." }
                                             }.padding(horizontal=3.dp, vertical=1.dp), verticalAlignment=Alignment.CenterVertically) {
-                                            Box(Modifier.size(25.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Color(0xFFB8FFFF), Color(0xFF087F95)))), contentAlignment=Alignment.Center) {
+                                            Box(Modifier.size(25.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Color(0xFFF0E8FF), Color(0xFF5945A7)))), contentAlignment=Alignment.Center) {
                                                 if (!c.logoUrl.isNullOrBlank()) {
                                                     AsyncImage(model=c.logoUrl, contentDescription=c.name, modifier=Modifier.fillMaxSize().clip(CircleShape))
                                                 } else Icon(Icons.Default.Tv, null, tint=Gold, modifier=Modifier.size(15.dp))
@@ -444,7 +451,7 @@ private fun SafaTvMainApp() {
     volume:Float, onVolumeChange:(Float)->Unit
 ) {
     var newCategory by remember { mutableStateOf("") }
-    Column(modifier.fillMaxSize().shadow(18.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Color(0xEE4ADBE0), Color(0xDD087F95), Color(0xEE06283B))))
+    Column(modifier.fillMaxSize().shadow(18.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Color(0xEEE0D5FF), Color(0xDD5945A7), Color(0xEE171238))))
         .border(1.5.dp, Color(0xFFB8FFFF).copy(alpha=.9f), RoundedCornerShape(20.dp)).padding(12.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically) {
             Text("ابزارها و تنظیمات", color=Gold, fontSize=19.sp, fontWeight=FontWeight.Bold, modifier=Modifier.weight(1f))

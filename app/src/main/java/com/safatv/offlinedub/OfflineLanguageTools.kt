@@ -56,8 +56,8 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
-private val OfflineGold = androidx.compose.ui.graphics.Color(0xFF54E8E0)
-private val OfflineSoft = androidx.compose.ui.graphics.Color(0xFFE1FCFF)
+private val OfflineGold = androidx.compose.ui.graphics.Color(0xFFC7B8FF)
+private val OfflineSoft = androidx.compose.ui.graphics.Color(0xFFF2EEFF)
 private const val SAMPLE_RATE = 16000
 private const val WHISPER_DIR = "safa-whisper-tiny-multilingual"
 private const val PERSIAN_TTS_DIR = "vits-piper-fa_IR-gyro-medium"
@@ -526,9 +526,11 @@ private fun extractTarBz2(archive: File, destination: File) {
     }
     val root = destination.canonicalFile
     root.mkdirs()
+    var extractedEntries = 0
     TarArchiveInputStream(BZip2CompressorInputStream(FileInputStream(archive))).use { tar ->
         var entry = tar.nextTarEntry
         while (entry != null) {
+            extractedEntries++
             val out = File(root, entry.name).canonicalFile
             require(out.path.startsWith(root.path + File.separator) || out == root) { "مسیر نامعتبر در فایل فشرده" }
             if (entry.isDirectory) {
@@ -554,6 +556,9 @@ private fun extractTarBz2(archive: File, destination: File) {
             }
             entry = tar.nextTarEntry
         }
+    }
+    require(extractedEntries > 0 && destination.walkTopDown().any { it.isFile }) {
+        "آرشیو باز شد اما هیچ فایل قابل استفاده‌ای از آن استخراج نشد."
     }
 }
 
