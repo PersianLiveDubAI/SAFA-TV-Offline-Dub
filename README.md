@@ -22,3 +22,11 @@ Android IPTV player with Gemini Live Persian dubbing and a separate offline Whis
 
 ## Build
 Open the project in Android Studio with JDK 17 and Android SDK 35, then run `assembleDebug`.
+
+
+## نسخه 0.8.2
+- مهاجرت موتور ترجمه زنده به Gemini 4 Live Translate برای خروجی گفتاربه‌گفتار فارسی.
+- فعال‌سازی رونوشت ورودی و خروجی؛ متن ورودی و ترجمه فارسی جداگانه برای زیرنویس ارسال می‌شوند.
+- انتخاب صدای دوبله مرد (Puck) یا زن (Kore) در تنظیمات آنلاین.
+- کنترل مستقل بلندی صدای اصلی شبکه و صدای دوبله فارسی آنلاین.
+- اعمال بلندی صدا روی AudioTrack خروجی Gemini و پاک‌کردن بافر هنگام interruption.
