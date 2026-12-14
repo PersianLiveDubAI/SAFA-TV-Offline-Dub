@@ -28,3 +28,10 @@ The online path uses Gemini's speech-to-speech translation and its output transc
 
 ## Build
 Open the project in Android Studio with JDK 17 and Android SDK 35, then run `assembleDebug`.
+
+
+## نسخه 0.8.7
+- اصلاح ساختار پیام setup در Gemini Live Translate: تنظیمات input/output transcription در سطح صحیح و translationConfig در generationConfig قرار گرفت.
+- جداسازی دسترسی نشست Gemini از وضعیت Compose در نخ صوتی ExoPlayer با AtomicReference برای کاهش خطر خطا هنگام تعویض شبکه.
+- افزایش ظرفیت صف محدود ارسال صوت برای تحمل مکث‌های کوتاه زمان‌بندی.
+- پاک‌سازی آرشیو سورس برای جلوگیری از خطای استخراج ناشی از ورودی‌های نامعتبر ZIP.
