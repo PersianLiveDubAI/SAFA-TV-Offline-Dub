@@ -20,7 +20,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Gemini Live speech-to-speech session. Input is PCM16 mono/16 kHz; output is PCM16 mono/24 kHz.
- * Uses the Gemini Developer API Live endpoint and the currently documented GA gemini-3.8-live model.
+ * The 3.1 Flash Live preview is selected for realtime audio streaming compatibility.
  */
 class GeminiLiveDubbing(
     private val apiKey: String,
@@ -42,17 +42,17 @@ class GeminiLiveDubbing(
 
     suspend fun connect() = withContext(Dispatchers.IO) {
         check(apiKey.isNotBlank()) { "کلید Gemini وارد نشده است." }
-        // Gemini Developer Live API requires the API key as the WebSocket URL
-        // query parameter (?key=...), not as an x-goog-api-key HTTP header.
-        val encodedKey = java.net.URLEncoder.encode(apiKey, Charsets.UTF_8.name())
+        // Send the key in the documented API-key header rather than the URL so it
+        // is not copied into request URLs, diagnostics, or proxy access logs.
         val request = Request.Builder()
-            .url("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$encodedKey")
+            .url("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
+            .header("x-goog-api-key", apiKey)
             .build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 onStatus("ارتباط WebSocket برقرار شد؛ در حال آماده‌سازی موتور Gemini Live…")
                 val setup = JSONObject().put("setup", JSONObject()
-                    .put("model", "models/gemini-3.8-live")
+                    .put("model", "models/gemini-3.1-flash-live-preview")
                     // The Developer API wire schema nests response modalities and speech
                     // settings inside generationConfig. Putting them directly in setup
                     // can cause the server to reject the session before setupComplete.

@@ -201,7 +201,7 @@ fun OfflineLanguageTools(
     LaunchedEffect(Unit) {
         geminiKey = runCatching { loadGeminiApiKey(context) }.getOrDefault("")
         useGemini = geminiKey.isNotBlank() &&
-            context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).getBoolean("enabled", true)
+            context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).getBoolean("enabled", false)
         onGeminiToggle(useGemini)
         geminiKeyStatus = if (geminiKey.isNotBlank() && useGemini) "کلید بازیابی شد؛ اتصال Gemini Live خودکار آغاز می‌شود…" else if (geminiKey.isNotBlank()) "کلید بازیابی شد؛ Gemini Live خاموش است." else "کلید Gemini تنظیم نشده؛ حالت آفلاین در دسترس است."
         onGeminiStateChange(geminiKey.isNotBlank(), useGemini, geminiKeyStatus)
@@ -596,10 +596,13 @@ fun OfflineLanguageTools(
                 if (candidate.isBlank()) geminiKeyStatus = "ابتدا کلید API را وارد کنید."
                 else runCatching {
                     saveGeminiApiKey(context, candidate)
-                    context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).edit().putBoolean("enabled", true).commit()
-                    geminiKey = candidate; useGemini = true; onGeminiToggle(true); geminiKeyInput = ""
-                    geminiKeyStatus = "کلید رمزگذاری و ذخیره شد؛ اتصال Gemini Live خودکار آغاز می‌شود."
-                    onGeminiStateChange(true, true, geminiKeyStatus)
+                    context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).edit().putBoolean("enabled", false).commit()
+                    geminiKey = candidate
+                    useGemini = false
+                    onGeminiToggle(false)
+                    geminiKeyInput = ""
+                    geminiKeyStatus = "کلید رمزگذاری و ذخیره شد؛ برای شروع دوبله زنده، اتصال آنلاین را روشن کنید."
+                    onGeminiStateChange(true, false, geminiKeyStatus)
                 }.onFailure { geminiKeyStatus = "ذخیره کلید ناموفق بود: ${it.localizedMessage}"; onGeminiStateChange(geminiKey.isNotBlank(), useGemini, geminiKeyStatus) }
             }) { Text("ذخیره کلید") }
             OutlinedButton(onClick = {

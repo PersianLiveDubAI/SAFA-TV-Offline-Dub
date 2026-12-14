@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -337,58 +338,51 @@ private fun SafaTvMainApp() {
                             }
                         }
                     } else {
-                        // Always-visible control strip: keep status lights and search above the channel list.
-                        Column(
-                            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 3.dp)
-                                .clip(RoundedCornerShape(14.dp)).background(Color(0xAA281344))
-                                .border(1.dp, Gold.copy(alpha = .65f), RoundedCornerShape(14.dp))
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Box(Modifier.size(8.dp).clip(CircleShape).background(if (offlineDub) Color(0xFF43D17A) else Color(0xFFFF6B6B)))
-                                    Text(if (offlineDub) "آفلاین فعال" else "آفلاین آماده/خاموش", color = Gold, fontSize = 12.sp)
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    val geminiColor = when {
-                                        !geminiConfigured || geminiStatus.contains("ناموفق") -> Color(0xFFFF6B6B)
-                                        geminiStatus.contains("متصل") || geminiStatus.contains("موفق") -> Color(0xFF43D17A)
-                                        else -> Color(0xFFFFC04D)
-                                    }
-                                    Box(Modifier.size(8.dp).clip(CircleShape).background(geminiColor))
-                                    Text("Gemini / AI Key", color = Gold, fontSize = 12.sp)
-                                    Switch(
-                                        checked = geminiEnabled,
-                                        onCheckedChange = { enabled -> geminiEnabled = enabled; if (enabled) offlineDub = false },
-                                        enabled = geminiConfigured,
-                                        modifier = Modifier.height(26.dp)
-                                    )
-                                }
-                                TextButton(onClick = { tab = true }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                    Text("ابزارها", color = Gold, fontSize = 12.sp)
-                                }
-                            }
-                            OutlinedTextField(
-                                value = search, onValueChange = { search = it },
-                                modifier = Modifier.fillMaxWidth().height(43.dp),
-                                placeholder = { Text("جستجوی شبکه", fontSize = 12.sp) },
-                                leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(17.dp)) },
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-                                colors = fieldColors()
-                            )
-                        }
                         CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
                         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-                            Column(Modifier.weight(0.40f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
-                                .background(Brush.linearGradient(listOf(Color(0xFFD5B8FF), Color(0xFF6A3E9D), Color(0xFF1B0C35)))).border(1.5.dp, Gold.copy(alpha=.85f), RoundedCornerShape(18.dp)).padding(6.dp)) {
-                                Text("فهرست شبکه‌ها", color = Gold, fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp))
+                            Column(Modifier.weight(0.28f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
+                                .background(Brush.linearGradient(listOf(Color(0xFFD5B8FF), Color(0xFF6A3E9D), Color(0xFF1B0C35)))).border(1.5.dp, Gold.copy(alpha=.85f), RoundedCornerShape(18.dp)).padding(5.dp)) {
+                                // Branding and status indicators live above the channel list, never above the video.
+                                Column(Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text("SAFA TV", color = Gold, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center) {
+                                        val offlineColor = if (offlineDub) Color(0xFF43D17A) else Color(0xFFB7A7C9)
+                                        Box(Modifier.size(7.dp).clip(CircleShape).background(offlineColor))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("آفلاین", color = Pale, fontSize = 10.sp)
+                                        Spacer(Modifier.width(9.dp))
+                                        val onlineColor = when {
+                                            geminiStatus.contains("متصل") || geminiStatus.contains("موفق") -> Color(0xFF43D17A)
+                                            geminiEnabled -> Color(0xFFFFC04D)
+                                            else -> Color(0xFFFF6B6B)
+                                        }
+                                        Box(Modifier.size(7.dp).clip(CircleShape).background(onlineColor))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("آنلاین", color = Pale, fontSize = 10.sp)
+                                        Spacer(Modifier.width(3.dp))
+                                        Switch(
+                                            checked = geminiEnabled,
+                                            onCheckedChange = { enabled -> geminiEnabled = enabled; if (enabled) offlineDub = false },
+                                            enabled = geminiConfigured,
+                                            modifier = Modifier.height(22.dp)
+                                        )
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = search, onValueChange = { search = it },
+                                    modifier = Modifier.fillMaxWidth().height(38.dp),
+                                    placeholder = { Text("جستجو", fontSize = 10.sp) },
+                                    leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(14.dp)) },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    colors = fieldColors()
+                                )
+                                Text("فهرست شبکه‌ها", color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp))
                                 LazyColumn(Modifier.weight(1f), verticalArrangement=Arrangement.spacedBy(3.dp)) {
                                     val filtered=channels.withIndex().filter { it.value.name.contains(search, true) && (selectedCategory == "همه" || it.value.category == selectedCategory) }
                                     itemsIndexed(filtered) { _, entry ->
@@ -412,7 +406,7 @@ private fun SafaTvMainApp() {
                                 }
                                 Text(status, color=Muted, fontSize=13.sp, maxLines=2)
                             }
-                            Column(Modifier.weight(0.60f).fillMaxHeight(), verticalArrangement=Arrangement.spacedBy(0.dp)) {
+                            Column(Modifier.weight(0.72f).fillMaxHeight(), verticalArrangement=Arrangement.spacedBy(0.dp)) {
                                 Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(10.dp))
                                     .border(1.dp, Gold.copy(alpha=.65f), RoundedCornerShape(10.dp)).background(Color.Black)) {
                                     PlayerSurface(player, Modifier.fillMaxSize())
@@ -433,10 +427,6 @@ private fun SafaTvMainApp() {
                                             change.consume()
                                         }
                                     }) { }
-                                    Column(Modifier.align(Alignment.TopStart).padding(10.dp)) {
-                                        Text(channels.getOrNull(selected)?.name ?: "پنجره پخش",
-                                            color=Gold, fontWeight=FontWeight.Bold)
-                                    }
                                     if (geminiEnabled && geminiCaption.isNotBlank()) {
                                         Text(
                                             geminiCaption,
