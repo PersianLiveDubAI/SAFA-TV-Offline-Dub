@@ -158,6 +158,8 @@ private fun SafaTvMainApp() {
     var full by remember { mutableStateOf(false) }
     var offlineDub by remember { mutableStateOf(false) }
     var volume by remember { mutableFloatStateOf(1f) }
+    var dubbingPlaybackActive by remember { mutableStateOf(false) }
+    LaunchedEffect(volume, dubbingPlaybackActive, offlineDub) { player.volume = if (dubbingPlaybackActive || offlineDub) (volume * 0.18f).coerceIn(0f, 1f) else volume }
     var categories by remember { mutableStateOf(listOf("ایران", "اروپا", "ترکیه")) }
     var selectedCategory by remember { mutableStateOf("همه") }
     var savedPlaylists by remember { mutableStateOf(readSavedPlaylists(context)) }
@@ -415,7 +417,8 @@ private fun SafaTvMainApp() {
                     onSelectCategory={selectedCategory=it},
                     onAddCategory={name -> if(name.isNotBlank() && name !in categories) categories=categories+name.trim()},
                     onDeleteCategory={name -> if(name !in listOf("ایران","اروپا","ترکیه")) { categories=categories-name; channels=channels.map { if(it.category==name) it.copy(category="همه") else it } } },
-                    volume=volume, onVolumeChange={volume=it; player.volume=it})
+                    volume=volume, onVolumeChange={volume=it; player.volume=it},
+                    onDubbingPlaybackChange={dubbingPlaybackActive=it})
             }
         }
         if (showSaveDialog) {
@@ -447,7 +450,7 @@ private fun SafaTvMainApp() {
     savedPlaylists:List<SavedPlaylist>, onLoadPlaylist:(SavedPlaylist)->Unit, onDeletePlaylist:(SavedPlaylist)->Unit,
     categories:List<String>, selectedCategory:String, onSelectCategory:(String)->Unit,
     onAddCategory:(String)->Unit, onDeleteCategory:(String)->Unit,
-    volume:Float, onVolumeChange:(Float)->Unit
+    volume:Float, onVolumeChange:(Float)->Unit, onDubbingPlaybackChange:(Boolean)->Unit
 ) {
     var newCategory by remember { mutableStateOf("") }
     Column(modifier.fillMaxSize().shadow(18.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Color(0xEEDCCBFF), Color(0xDD65419C), Color(0xEE1A0B32))))
@@ -511,7 +514,7 @@ private fun SafaTvMainApp() {
             run {
                 Divider(color=Gold.copy(alpha=.6f))
                 Text("موتورهای آفلاین، تشخیص گفتار و دانلود زبان‌ها",color=Gold,fontWeight=FontWeight.Bold)
-                OfflineLanguageTools(offlineDub = offline, onOfflineDubChange = onOffline)
+                OfflineLanguageTools(offlineDub = offline, onOfflineDubChange = onOffline, onDubbingPlaybackChange = onDubbingPlaybackChange)
             }
         }
     }
