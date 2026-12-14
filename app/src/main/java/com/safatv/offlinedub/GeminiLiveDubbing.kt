@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -42,12 +43,13 @@ class GeminiLiveDubbing(
 
     suspend fun connect() = withContext(Dispatchers.IO) {
         check(apiKey.isNotBlank()) { "کلید Gemini وارد نشده است." }
-        // Send the key in the documented API-key header rather than the URL so it
-        // is not copied into request URLs, diagnostics, or proxy access logs.
-        val request = Request.Builder()
-            .url("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
-            .header("x-goog-api-key", apiKey)
-            .build()
+        // Gemini Developer API's documented raw-WebSocket handshake uses ?key=.
+        // The x-goog-api-key header works for regular HTTP requests but is not the
+        // documented authentication path for this BidiGenerateContent WebSocket.
+        // Build the URL with HttpUrl so the key is correctly URL-encoded.
+        val wsUrl = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+            .toHttpUrl().newBuilder().addQueryParameter("key", apiKey).build()
+        val request = Request.Builder().url(wsUrl).build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 onStatus("ارتباط WebSocket برقرار شد؛ در حال آماده‌سازی موتور Gemini Live…")
@@ -104,14 +106,32 @@ class GeminiLiveDubbing(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (!ready.isCompleted) ready.completeExceptionally(IllegalStateException(
-                    "اتصال Gemini Live ناموفق بود${response?.code?.let { " ($it)" } ?: ""}: ${t.localizedMessage ?: "خطای شبکه یا API"}"))
-                val detail = t.localizedMessage ?: "خطای شبکه/API"
-                val friendly = if (detail.contains("Unable to resolve host", ignoreCase = true) ||
-                    detail.contains("UnknownHost", ignoreCase = true)) {
-                    "DNS گوشی نتوانست سرور گوگل را پیدا کند؛ اینترنت، DNS خصوصی یا VPN را بررسی کنید. کلید API هنوز تأیید نشده است."
-                } else detail
-                onStatus("اتصال Gemini Live ناموفق بود: $friendly")
+                // OkHttp supplies the HTTP handshake response for 4xx/5xx failures.
+                // Preserve Google's error payload so a 403 can be diagnosed instead
+                // of showing only the generic "Expected HTTP 101" message.
+                val httpCode = response?.code
+                val responseText = runCatching { response?.body?.string().orEmpty() }.getOrDefault("")
+                    .take(900)
+                val detail = buildString {
+                    append(t.localizedMessage ?: "خطای شبکه/API")
+                    if (httpCode != null) append(" | HTTP $httpCode")
+                    if (responseText.isNotBlank()) append(" | پاسخ سرور: $responseText")
+                }
+                val friendly = when {
+                    detail.contains("Unable to resolve host", ignoreCase = true) ||
+                        detail.contains("UnknownHost", ignoreCase = true) ->
+                        "DNS گوشی نتوانست سرور گوگل را پیدا کند؛ اینترنت، DNS خصوصی یا VPN را بررسی کنید."
+                    httpCode == 403 ->
+                        "گوگل درخواست را رد کرد (403). متن پاسخ سرور برای تشخیص مجوز API، محدودیت کلید یا دسترسی مدل درج شده است. کلید را در گزارش‌ها منتشر نکنید. $detail"
+                    httpCode == 401 ->
+                        "احراز هویت Gemini رد شد (401). کلید API یا نوع اعتبارنامه را بررسی کنید. $detail"
+                    httpCode == 404 ->
+                        "نشانی یا مدل Live پیدا نشد (404). نسخه API و نام مدل باید بررسی شود. $detail"
+                    else -> detail
+                }
+                val failure = IllegalStateException("اتصال Gemini Live ناموفق بود: $friendly")
+                if (!ready.isCompleted) ready.completeExceptionally(failure)
+                onStatus(failure.message ?: "اتصال Gemini Live ناموفق بود.")
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (!ready.isCompleted) ready.completeExceptionally(IllegalStateException("Gemini Live اتصال را بست: $reason"))
