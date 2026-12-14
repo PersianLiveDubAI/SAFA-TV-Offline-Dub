@@ -1,6 +1,15 @@
-# SAFA TV Offline Dub — 0.4.2
+# SAFA TV Offline Dub — 0.4.6
 
 Android IPTV player with multilingual offline speech recognition, Persian offline speech synthesis, and on-device translation-to-Persian.
+
+## Changes in 0.4.6
+
+- Hardened TAR.BZ2 extraction: validates BZip2 signature, available storage, safe paths, supported entry types, entry sizes, exact per-entry byte counts, and non-empty extracted output.
+- Extraction reports the current file and bytes written instead of leaving the user with a completed-download percentage while a large model is still unpacking.
+- M3U URL loading now follows redirects, uses longer connection/read timeouts, retries transient failures, parses incrementally instead of loading every line into memory, and resolves relative stream URLs.
+- Updated the visual theme to crystal violet/purple with metallic gold typography and highlights.
+- Adjusted player buffering to reduce excessive initial wait while retaining a larger buffer for unstable connections.
+- Translation during an offline session now refuses to silently attempt a model download; both source and Persian translation models must already be installed.
 
 ## Changes in 0.4.2
 
@@ -28,7 +37,7 @@ Android IPTV player with multilingual offline speech recognition, Persian offlin
 - **Persian voice:** sherpa-onnx VITS using Piper `fa_IR-gyro-medium`. The voice and phonemizer data are downloaded once and run locally, independent of Android/Samsung TTS.
 - **Translation:** existing Google ML Kit Translate workflow retained. Translation models are downloaded per source language and then work offline.
 
-The first download of speech, voice, and translation models requires an internet connection. After download, speech recognition, Persian speech generation, and translation work offline.
+The first download of speech, voice, and translation models requires an internet connection. After download, speech recognition, Persian speech generation, and translation work offline. Important: the current dubbing input is the device microphone. Capturing the IPTV player’s internal audio directly is not implemented in this project version, so this is not yet automatic in-player dubbing.
 
 ## Build
 
@@ -44,6 +53,13 @@ This source update has not been built with Android Gradle Plugin or tested on a 
 
 The activation key is embedded in the app for local gating only; it is not a secure licensing system and can be extracted from a modified APK.
 
+
+## نسخه 0.4.6
+- استخراج آرشیو با کنترل اندازه هر ورودی، مسیر امن، فضای خالی و گزارش پیشرفت فایل‌به‌فایل؛
+- دریافت M3U با تلاش مجدد، مهلت بیشتر و پردازش جریانی؛
+- تم بنفش کریستالی با نوشته‌ها و جزئیات طلایی؛
+- جلوگیری از تلاش برای دانلود مدل ترجمه هنگام اجرای حالت آفلاین؛
+- شفاف‌سازی اینکه ورودی دوبله فعلی میکروفون است و صدای داخلی پخش‌کننده هنوز متصل نشده است.
 
 ## نسخه 0.4.4
 - اصلاح مدیریت دانلودهای نیمه‌تمام و پاسخ Range نامعتبر؛
