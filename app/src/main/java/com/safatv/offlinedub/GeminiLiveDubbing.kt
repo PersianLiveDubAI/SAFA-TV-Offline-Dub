@@ -66,8 +66,11 @@ class GeminiLiveDubbing(
                         onStatus("Gemini Live متصل است؛ دوبله زنده آماده دریافت صدای شبکه است.")
                     }
                     val server = root.optJSONObject("serverContent")
-                    val transcript = server?.optJSONObject("outputTranscription")?.optString("text").orEmpty()
-                    if (transcript.isNotBlank()) onTranscript(transcript)
+                    // Live API revisions may expose transcription at the top level or
+                    // inside serverContent. Prefer the translated model-output transcript.
+                    val outputTranscript = root.optJSONObject("outputTranscription")?.optString("text")
+                        ?: server?.optJSONObject("outputTranscription")?.optString("text")
+                    if (!outputTranscript.isNullOrBlank()) onTranscript(outputTranscript)
                     val parts = server?.optJSONObject("modelTurn")?.optJSONArray("parts")
                     if (parts != null) for (i in 0 until parts.length()) {
                         val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
@@ -105,10 +108,12 @@ class GeminiLiveDubbing(
             bytes[i * 2] = value.toByte()
             bytes[i * 2 + 1] = (value shr 8).toByte()
         }
-        val audio = JSONObject().put("mimeType", "audio/pcm;rate=16000")
+        // Gemini Live BidiGenerateContent expects realtimeInput.audio, not mediaChunks.
+        // The latter belongs to other streaming APIs and is rejected by Live sessions.
+        val audio = JSONObject()
+            .put("mimeType", "audio/pcm;rate=16000")
             .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
-        socket?.send(JSONObject().put("realtimeInput", JSONObject()
-            .put("mediaChunks", JSONArray().put(audio))).toString())
+        socket?.send(JSONObject().put("realtimeInput", JSONObject().put("audio", audio)).toString())
     }
 
     @Synchronized private fun playPcm(bytes: ByteArray) {

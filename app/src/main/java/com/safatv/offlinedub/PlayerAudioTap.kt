@@ -57,7 +57,11 @@ class PlayerPcmTapProcessor : AudioProcessor {
             resamplePosition -= frames
             if (out > 0) PlayerAudioTap.publish(if (out == mono.size) mono else mono.copyOf(out))
         }
-        outputBuffer = inputBuffer
+        // AudioProcessor must consume the input buffer. Return a duplicate to the sink
+        // while advancing the original, otherwise ExoPlayer can stall on this processor.
+        val passthrough = inputBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        inputBuffer.position(inputBuffer.limit())
+        outputBuffer = passthrough
     }
 
     override fun getOutput(): ByteBuffer {
