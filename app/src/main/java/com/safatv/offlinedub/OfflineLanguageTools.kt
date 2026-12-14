@@ -50,7 +50,6 @@ import kotlinx.coroutines.tasks.await
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -107,9 +106,6 @@ fun OfflineLanguageTools(
     var useGemini by remember { mutableStateOf(false) }
     var testingGemini by remember { mutableStateOf(false) }
     var liveSession by remember { mutableStateOf<GeminiLiveDubbing?>(null) }
-    var selectedGeminiVoice by remember { mutableStateOf("Kore") }
-    var geminiOutputVolume by remember { mutableFloatStateOf(1f) }
-    LaunchedEffect(geminiOutputVolume) { liveSession?.setOutputVolume(geminiOutputVolume) }
     val liveAudioListener: (ShortArray) -> Unit = remember { { samples -> liveSession?.sendAudio(samples) } }
     var status by remember { mutableStateOf("ابتدا مدل تشخیص و صدای فارسی را دانلود کنید.") }
     var speechStatus by remember { mutableStateOf("مدل Whisper چندزبانه هنوز نصب نشده است.") }
@@ -149,7 +145,7 @@ fun OfflineLanguageTools(
         }
     }
 
-    LaunchedEffect(geminiEnabled, geminiKey, selectedGeminiVoice) {
+    LaunchedEffect(geminiEnabled, geminiKey) {
         PlayerAudioTap.removeListener(liveAudioListener)
         liveSession?.close()
         liveSession = null
@@ -160,23 +156,15 @@ fun OfflineLanguageTools(
             }
             return@LaunchedEffect
         }
-        val connectionReady = AtomicBoolean(false)
         val session = GeminiLiveDubbing(
             apiKey = geminiKey,
-            voiceName = selectedGeminiVoice,
-            initialOutputVolume = geminiOutputVolume,
             onStatus = { message ->
-                // Network callbacks are informational only. Do not mutate the effect key
-                // while connect() is awaiting setupComplete; that used to cancel the
-                // very coroutine responsible for reporting the connection failure.
+                // OkHttp callbacks run on background threads; update Compose state on main.
                 mainHandler.post {
                     geminiKeyStatus = message
-                    val disconnected = message.contains("اتصال Gemini Live ناموفق", ignoreCase = true) ||
-                        message.contains("اتصال Gemini Live بسته شد", ignoreCase = true)
-                    if (disconnected && connectionReady.get()) {
-                        onGeminiToggle(false)
-                        onGeminiStateChange(geminiKey.isNotBlank(), false, message)
-                    }
+                    // Status callbacks are informational only. Connection state is changed
+                    // after connect() succeeds or its coroutine catches the failure.
+                    onGeminiStateChange(geminiKey.isNotBlank(), liveSession != null, message)
                     status = message
                 }
             },
@@ -189,10 +177,8 @@ fun OfflineLanguageTools(
         )
         try {
             geminiKeyStatus = "در حال اتصال به Gemini Live و آماده‌سازی دوبله زنده…"
-            // Keep the UI state as CONNECTING, not CONNECTED, until setupComplete.
-            status = geminiKeyStatus
+            onGeminiStateChange(true, false, geminiKeyStatus)
             session.connect()
-            connectionReady.set(true)
             liveSession = session
             PlayerAudioTap.addListener(liveAudioListener)
             geminiKeyStatus = "Gemini Live متصل است؛ صدای شبکه مستقیماً برای دوبله ارسال می‌شود."
@@ -203,13 +189,9 @@ fun OfflineLanguageTools(
         } catch (e: Exception) {
             session.close()
             val detail = e.localizedMessage ?: "خطای شبکه یا API"
-            geminiKeyStatus = when {
-                detail.contains("Unable to resolve host", ignoreCase = true) || detail.contains("UnknownHost", ignoreCase = true) ->
-                    "دسترسی DNS به سرور Gemini برقرار نشد؛ برنامه باز می‌ماند و دوبله آفلاین قابل استفاده است. اینترنت، DNS خصوصی یا مسیر شبکه را بررسی کنید. کلید API محفوظ است."
-                detail.contains("HTTP 403", ignoreCase = true) || detail.contains("403 Forbidden", ignoreCase = true) ->
-                    "گوگل اتصال را با ۴۰۳ رد کرد؛ محدودیت کلید/API یا دسترسی مدل را بررسی کنید. برنامه باز می‌ماند و کلید حذف نمی‌شود. $detail"
-                else -> "اتصال Gemini Live ناموفق؛ برنامه باز می‌ماند و حالت آفلاین در دسترس است. $detail"
-            }
+            geminiKeyStatus = if (detail.contains("Unable to resolve host", ignoreCase = true) || detail.contains("UnknownHost", ignoreCase = true))
+                "DNS گوشی سرور Gemini را پیدا نکرد؛ اینترنت، DNS خصوصی یا VPN را بررسی کنید. کلید API محفوظ است."
+            else "اتصال Gemini Live ناموفق: $detail"
             useGemini = false
             onGeminiToggle(false)
             onGeminiStateChange(geminiKey.isNotBlank(), false, geminiKeyStatus)
@@ -217,19 +199,20 @@ fun OfflineLanguageTools(
     }
 
     LaunchedEffect(Unit) {
-        val keyLoad = runCatching { loadGeminiApiKey(context) }
-        geminiKey = keyLoad.getOrDefault("")
-        if (keyLoad.isFailure) geminiKeyStatus = keyLoad.exceptionOrNull()?.localizedMessage ?: "بازیابی کلید ذخیره‌شده ناموفق بود."
-        useGemini = geminiKey.isNotBlank() &&
-            context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).getBoolean("enabled", false)
-        onGeminiToggle(useGemini)
-        geminiKeyStatus = when {
-            keyLoad.isFailure -> keyLoad.exceptionOrNull()?.localizedMessage ?: "بازیابی کلید ذخیره‌شده ناموفق بود؛ اطلاعات پاک نشده است."
-            geminiKey.isNotBlank() && useGemini -> "کلید بازیابی شد؛ اتصال Gemini Live خودکار آغاز می‌شود…"
-            geminiKey.isNotBlank() -> "کلید بازیابی شد؛ Gemini Live خاموش است."
-            else -> "کلید Gemini تنظیم نشده؛ حالت آفلاین در دسترس است."
+        try {
+            geminiKey = loadGeminiApiKey(context)
+            useGemini = geminiKey.isNotBlank() &&
+                context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).getBoolean("enabled", false)
+            onGeminiToggle(useGemini)
+            geminiKeyStatus = if (geminiKey.isNotBlank() && useGemini) "کلید بازیابی شد؛ اتصال Gemini Live خودکار آغاز می‌شود…" else if (geminiKey.isNotBlank()) "کلید بازیابی شد؛ Gemini Live خاموش است." else "کلید Gemini تنظیم نشده؛ حالت آفلاین در دسترس است."
+            onGeminiStateChange(geminiKey.isNotBlank(), useGemini, geminiKeyStatus)
+        } catch (e: Exception) {
+            geminiKey = ""
+            useGemini = false
+            onGeminiToggle(false)
+            geminiKeyStatus = "کلید رمزگذاری‌شده بازیابی نشد؛ داده قبلی پاک نشده است. کلید را دوباره ذخیره کنید."
+            onGeminiStateChange(true, false, geminiKeyStatus)
         }
-        onGeminiStateChange(geminiKey.isNotBlank(), useGemini, geminiKeyStatus)
         val w = whisperFilesDir()
         if (File(w, "tiny-encoder.int8.onnx").length() > 10_000_000 && File(w, "tiny-decoder.int8.onnx").length() > 80_000_000 && File(w, "tiny-tokens.txt").length() > 700_000) {
             modelReady = true
@@ -664,13 +647,6 @@ fun OfflineLanguageTools(
             },
             enabled = geminiKey.isNotBlank() && !testingGemini
         ) { Text(if (testingGemini) "در حال آزمایش…" else "آزمایش اتصال Gemini") }
-        Text("صدای دوبله آنلاین", color = OfflineGold, fontSize = 13.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            FilterChip(selected = selectedGeminiVoice == "Puck", onClick = { selectedGeminiVoice = "Puck" }, label = { Text("مرد") })
-            FilterChip(selected = selectedGeminiVoice == "Kore", onClick = { selectedGeminiVoice = "Kore" }, label = { Text("زن") })
-        }
-        Text("بلندی صدای دوبله فارسی آنلاین", color = OfflineSoft, fontSize = 12.sp)
-        Slider(value = geminiOutputVolume, onValueChange = { geminiOutputVolume = it }, valueRange = 0f..1f)
         Text(geminiKeyStatus, color = OfflineSoft, fontSize = 12.sp)
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text("اتصال دوبله زنده Gemini Live (نیازمند اینترنت)", color = OfflineSoft, modifier = Modifier.weight(1f), fontSize = 13.sp)
@@ -961,11 +937,9 @@ private fun loadGeminiApiKey(context: Context): String {
         cipher.init(Cipher.DECRYPT_MODE, getGeminiEncryptionKey(), GCMParameterSpec(128, iv))
         String(cipher.doFinal(Base64.decode(encrypted, Base64.NO_WRAP)), Charsets.UTF_8)
     } catch (e: Exception) {
-        // Never silently erase an encrypted key when Android Keystore cannot decrypt it.
-        // Keep the stored ciphertext so the user can diagnose/recover the saved credential.
-        throw IllegalStateException(
-            "کلید ذخیره‌شده قابل بازیابی نیست؛ اطلاعات ذخیره‌شده حذف نشده است. ${e.localizedMessage ?: "خطای Android Keystore"}", e
-        )
+        // Preserve the ciphertext. Keystore loss or device migration must not silently
+        // erase the user's saved API key; report recovery failure to the UI instead.
+        throw IllegalStateException("کلید ذخیره شده قابل رمزگشایی نیست؛ داده ذخیره‌شده حذف نشده است.", e)
     }
 }
 

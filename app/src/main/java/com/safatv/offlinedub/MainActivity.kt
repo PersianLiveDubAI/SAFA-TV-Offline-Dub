@@ -59,6 +59,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
@@ -139,14 +140,15 @@ private fun SafaTvMainApp() {
     val player = remember {
         // Larger buffers and longer network timeouts help streams survive unstable/slow links.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(20_000, 120_000, 5_000, 12_000)
+            .setBufferDurationsMs(30_000, 180_000, 8_000, 18_000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val httpFactory = DefaultHttpDataSource.Factory()
-            .setConnectTimeoutMs(60_000)
+            .setConnectTimeoutMs(45_000)
             .setReadTimeoutMs(120_000)
             .setAllowCrossProtocolRedirects(true)
-            .setUserAgent("SAFA-TV/1.2 (Android)")
+            .setDefaultRequestProperties(mapOf("Connection" to "keep-alive", "Accept" to "*/*"))
+            .setUserAgent("SAFA-TV/1.3 (Android)")
         val renderersFactory = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(
                 context: android.content.Context,
@@ -161,7 +163,9 @@ private fun SafaTvMainApp() {
         }
         ExoPlayer.Builder(context, renderersFactory)
             .setLoadControl(loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(httpFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(context)
+                .setDataSourceFactory(httpFactory)
+                .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(10)))
             .build()
     }
     DisposableEffect(player) { onDispose { player.release() } }
@@ -437,32 +441,6 @@ private fun SafaTvMainApp() {
                                                 .clip(RoundedCornerShape(8.dp)).background(Color(0xCC160A2B))
                                                 .padding(horizontal = 14.dp, vertical = 7.dp)
                                         )
-                                    }
-                                    Row(
-                                        modifier = Modifier.align(Alignment.BottomStart).padding(7.dp)
-                                            .clip(RoundedCornerShape(24.dp)).background(Color(0x99000000)),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        IconButton(onClick = {
-                                            if (channels.isNotEmpty()) {
-                                                val target = if (selected < 0) 0 else (selected - 1).coerceAtLeast(0)
-                                                selected = target
-                                                val channel = channels[target]
-                                                runCatching { player.setMediaItem(MediaItem.fromUri(channel.streamUrl)); player.prepare(); player.playWhenReady = true }
-                                            }
-                                        }, enabled = channels.isNotEmpty()) {
-                                            Icon(Icons.Default.SkipPrevious, "شبکه قبلی", tint = Gold)
-                                        }
-                                        IconButton(onClick = {
-                                            if (channels.isNotEmpty()) {
-                                                val target = if (selected < 0) 0 else (selected + 1).coerceAtMost(channels.lastIndex)
-                                                selected = target
-                                                val channel = channels[target]
-                                                runCatching { player.setMediaItem(MediaItem.fromUri(channel.streamUrl)); player.prepare(); player.playWhenReady = true }
-                                            }
-                                        }, enabled = channels.isNotEmpty()) {
-                                            Icon(Icons.Default.SkipNext, "شبکه بعدی", tint = Gold)
-                                        }
                                     }
                                     IconButton(onClick={full=true}, modifier=Modifier.align(Alignment.TopEnd).padding(5.dp)) {
                                         Icon(Icons.Default.Fullscreen, "بزرگ‌نمایی", tint=Gold)
