@@ -41,6 +41,10 @@ class GeminiLiveDubbing(
     private val ready = CompletableDeferred<Unit>()
     private val closed = AtomicBoolean(false)
     private val audioWriter = Executors.newSingleThreadExecutor()
+    // OkHttp may close TLS sockets synchronously during pool eviction. Keep that work off the UI thread.
+    private val cleanupExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "Safa-Gemini-Cleanup").apply { isDaemon = true }
+    }
     // Never encode/base64 or serialize network messages on ExoPlayer's audio-render thread.
     private val audioSender = ThreadPoolExecutor(
         1, 1, 0L, TimeUnit.MILLISECONDS,
@@ -290,7 +294,23 @@ class GeminiLiveDubbing(
         outputTrack = null
         outputStarted = false
         inputFrameCount = 0
-        client.dispatcher.executorService.shutdown()
-        client.connectionPool.evictAll()
+        // close() is called from Compose/UI lifecycle callbacks. Evicting the
+        // OkHttp pool can synchronously close TLS sockets and trigger
+        // NetworkOnMainThreadException on Android. Perform all network cleanup
+        // on a dedicated background thread instead.
+        runCatching {
+            cleanupExecutor.execute {
+                try {
+                    client.connectionPool.evictAll()
+                } catch (_: Exception) {
+                    // Cleanup must never crash the activity.
+                } finally {
+                    runCatching { client.dispatcher.executorService.shutdown() }
+                    runCatching { cleanupExecutor.shutdown() }
+                }
+            }
+        }.onFailure {
+            // The session is already marked closed; cleanup failure is non-fatal.
+        }
     }
 }
