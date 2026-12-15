@@ -53,6 +53,7 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -139,14 +140,15 @@ private fun SafaTvMainApp() {
     val context = LocalContext.current
     val pcmTapProcessor = remember { PlayerPcmTapProcessor() }
     val player = remember {
-        // Larger buffers and longer network timeouts help streams survive unstable/slow links.
+        // Balanced live-TV buffering: avoid the very long startup delay while retaining
+        // enough reserve to absorb short bandwidth drops.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(45_000, 240_000, 10_000, 25_000)
+            .setBufferDurationsMs(15_000, 90_000, 3_000, 8_000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val httpFactory = DefaultHttpDataSource.Factory()
-            .setConnectTimeoutMs(45_000)
-            .setReadTimeoutMs(120_000)
+            .setConnectTimeoutMs(30_000)
+            .setReadTimeoutMs(60_000)
             .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(mapOf("Connection" to "keep-alive", "Accept" to "*/*"))
             .setUserAgent("SAFA-TV/1.3 (Android)")
@@ -174,6 +176,41 @@ private fun SafaTvMainApp() {
     var channels by remember { mutableStateOf(listOf<TvChannel>()) }
     var sources by remember { mutableStateOf(listOf<String>()) }
     var selected by remember { mutableIntStateOf(-1) }
+    // Persist each channel's quality cap by stream URL across app restarts.
+    val channelQuality = remember(context) {
+        mutableStateMapOf<String, String>().apply {
+            val saved = context.getSharedPreferences("safa_tv_quality", android.content.Context.MODE_PRIVATE)
+                .getString("per_stream", null)
+            if (!saved.isNullOrBlank()) runCatching {
+                val json = JSONObject(saved)
+                val keys = json.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    put(key, json.optString(key, "خودکار"))
+                }
+            }
+        }
+    }
+    var qualityMenuExpanded by remember { mutableStateOf(false) }
+    var currentQuality by remember { mutableStateOf("خودکار") }
+    fun setChannelQuality(quality: String) {
+        currentQuality = quality
+        val builder = player.trackSelectionParameters.buildUpon()
+        when (quality) {
+            "1080p" -> builder.setMaxVideoSize(1920, 1080)
+            "720p" -> builder.setMaxVideoSize(1280, 720)
+            "360p" -> builder.setMaxVideoSize(640, 360)
+            else -> builder.clearVideoSizeConstraints()
+        }
+        player.trackSelectionParameters = builder.build()
+        channels.getOrNull(selected)?.let { channel ->
+            channelQuality[channel.streamUrl] = quality
+            val json = JSONObject()
+            channelQuality.forEach { (stream, value) -> json.put(stream, value) }
+            context.getSharedPreferences("safa_tv_quality", android.content.Context.MODE_PRIVATE)
+                .edit().putString("per_stream", json.toString()).apply()
+        }
+    }
     var search by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("برای افزودن شبکه، فایل یا پوشه M3U را انتخاب کنید.") }
@@ -192,7 +229,7 @@ private fun SafaTvMainApp() {
     var showSubtitles by remember { mutableStateOf(true) }
     var onlineDubVolume by remember { mutableFloatStateOf(1f) }
     var playOriginalDuringDub by remember { mutableStateOf(true) }
-    LaunchedEffect(volume, dubbingPlaybackActive, offlineDub, geminiReady, playOriginalDuringDub) { player.volume = if (dubbingPlaybackActive || offlineDub || geminiReady) { if (playOriginalDuringDub) (volume * 0.18f).coerceIn(0f, 1f) else 0f } else volume }
+    LaunchedEffect(volume, dubbingPlaybackActive, offlineDub, geminiReady, playOriginalDuringDub) { player.volume = if (dubbingPlaybackActive || offlineDub || geminiReady) { if (playOriginalDuringDub) (volume * 0.42f).coerceIn(0f, 1f) else 0f } else volume }
     var categories by remember { mutableStateOf(listOf("ایران", "اروپا", "ترکیه")) }
     var selectedCategory by remember { mutableStateOf("همه") }
     var savedPlaylists by remember { mutableStateOf(readSavedPlaylists(context)) }
@@ -346,11 +383,19 @@ private fun SafaTvMainApp() {
                                 contentPadding=PaddingValues(10.dp)) {
                                 Icon(Icons.Default.Close, "بازگشت به فهرست")
                             }
-                            FilledTonalButton(
+                            Row(Modifier.align(Alignment.TopEnd).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                VideoQualityControl(
+                                    currentQuality = currentQuality,
+                                    expanded = qualityMenuExpanded,
+                                    onExpandedChange = { qualityMenuExpanded = it },
+                                    onSelect = { setChannelQuality(it) }
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                FilledTonalButton(
                                 onClick = { showSubtitles = !showSubtitles },
-                                modifier = Modifier.align(Alignment.TopEnd).padding(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                             ) { Text(if (showSubtitles) "زیرنویس روشن" else "زیرنویس خاموش", fontSize = 11.sp) }
+                            }
                             if (showSubtitles && (geminiEnabled || offlineDub) && geminiCaption.isNotBlank()) {
                                 Text(
                                     text = geminiCaption,
@@ -422,6 +467,7 @@ private fun SafaTvMainApp() {
                                             .background(if(i==selected) Color(0xCC087F95) else Color(0x88416D7A))
                                             .clickable {
                                                 selected=i
+                                                setChannelQuality(channelQuality[c.streamUrl] ?: "خودکار")
                                                 try { player.setMediaItem(MediaItem.fromUri(c.streamUrl)); player.prepare(); player.playWhenReady=true }
                                                 catch (_: Exception) { status="نشانی این شبکه معتبر نیست." }
                                             }.padding(horizontal=3.dp, vertical=1.dp), verticalAlignment=Alignment.CenterVertically) {
@@ -475,6 +521,12 @@ private fun SafaTvMainApp() {
                                         )
                                     }
                                     Row(Modifier.align(Alignment.TopEnd).padding(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        VideoQualityControl(
+                                            currentQuality = currentQuality,
+                                            expanded = qualityMenuExpanded,
+                                            onExpandedChange = { qualityMenuExpanded = it },
+                                            onSelect = { setChannelQuality(it) }
+                                        )
                                         FilledTonalButton(
                                             onClick = { showSubtitles = !showSubtitles },
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
@@ -537,6 +589,29 @@ private fun SafaTvMainApp() {
     focusedBorderColor=Gold, unfocusedBorderColor=Color(0x887DECF0),
     focusedTextColor=Pale, unfocusedTextColor=Pale, focusedLeadingIconColor=Gold, unfocusedLeadingIconColor=Muted
 )
+
+@Composable
+private fun VideoQualityControl(
+    currentQuality: String,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    onSelect: (String) -> Unit
+) {
+    Box {
+        FilledTonalButton(
+            onClick = { onExpandedChange(true) },
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
+        ) { Text("کیفیت $currentQuality", fontSize = 10.sp) }
+        DropdownMenu(expanded = expanded, onDismissRequest = { onExpandedChange(false) }) {
+            listOf("خودکار", "1080p", "720p", "360p").forEach { quality ->
+                DropdownMenuItem(
+                    text = { Text(quality) },
+                    onClick = { onSelect(quality); onExpandedChange(false) }
+                )
+            }
+        }
+    }
+}
 
 @Composable private fun PlayerSurface(player: ExoPlayer, modifier: Modifier) {
     AndroidView(modifier=modifier, factory={ ctx -> PlayerView(ctx).apply {
@@ -620,7 +695,7 @@ private fun SafaTvMainApp() {
                     Text("پخش صدای اصلی هنگام دوبله",color=Gold,modifier=Modifier.weight(1f),fontSize=13.sp)
                     Switch(checked=playOriginalDuringDub,onCheckedChange=onPlayOriginalDuringDubChange)
                 }
-                Text("میزان صدای شبکه اصلی (هنگام دوبله با صدای کم‌شده)",color=Gold,fontSize=13.sp)
+                Text("میزان صدای شبکه اصلی (قابل تنظیم هنگام دوبله)",color=Gold,fontSize=13.sp)
                 Slider(value=volume,onValueChange=onVolumeChange)
                 Text("میزان صدای دوبله فارسی آنلاین",color=Gold,fontSize=13.sp)
                 Slider(value=onlineDubVolume,onValueChange=onOnlineDubVolumeChange)
