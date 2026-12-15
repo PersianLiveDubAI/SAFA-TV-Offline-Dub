@@ -1,52 +1,31 @@
-# SAFA TV Offline Dub 0.8.10
+# SAFA-TV Offline Dub 0.8.11
 
-Android IPTV player with Gemini Live Persian speech translation/dubbing and a separate offline Whisper + ML Kit + Piper/Gyro dubbing path.
+Android IPTV player with separate online and offline Persian dubbing paths.
 
-## Version 0.8.4 changes
-- Corrected the online model/endpoint mismatch. This app stores a Gemini Developer API key and connects to `generativelanguage.googleapis.com`; it now uses `models/gemini-3.5-live-translate-preview`, which is documented for the Gemini API Live WebSocket. Gemini 4 Live Translate uses the Vertex/Google Cloud endpoint and OAuth bearer authentication, so it is not interchangeable with this API-key connection.
-- Moved `inputAudioTranscription`, `outputAudioTranscription`, and `translationConfig` into the `generationConfig` shape documented for the Gemini API WebSocket Live Translate example.
-- Set Persian (`fa`) as the translation target and enabled separate source/translated transcript output. Target-language echo is enabled so Persian-language programs do not become silent.
-- Added one clean retry for transient network/setup timeouts; authentication, permission, model, and quota errors are surfaced instead of repeatedly retrying.
-- Bounded the outgoing audio-task queue to prevent network backpressure from building an ever-growing delay.
-- Serialized AudioTrack interruption flushes with PCM writes to avoid races that could chop translated audio.
-- Corrected the UI labels: source transcript is identified as source text; translated transcript is identified as Persian subtitle/dub text.
-- Removed a misleading fixed male/female selector: the API-key Live Translate model follows the original speaker's voice characteristics rather than guaranteeing a selected gender.
-- Bumped Android version to 0.8.4 (versionCode 35).
+## Online dubbing — 0.8.11
 
-## Online audio path
-ExoPlayer decoded audio -> mono PCM16/16 kHz tap -> 100 ms frames -> Gemini Live speech-to-speech translation -> Persian output transcript + PCM16/24 kHz translated audio -> AudioTrack.
+The online path is a staged pipeline using each user's own Gemini Developer API key:
 
-The online path uses Gemini's speech-to-speech translation and its output transcription. It is not a separate local Whisper/ML Kit/Piper chain. The offline path remains independent and requires the Whisper, ML Kit language, and Persian Piper/Gyro models to be downloaded first.
+1. ExoPlayer decoded audio is tapped as mono PCM16 at 16 kHz.
+2. Short speech segments are sent to `gemini-3.5-transcribe` for speech-to-text.
+3. The recognized text is translated to natural Persian by `gemini-3.5-flash-lite`.
+4. Persian text is synthesized by `gemini-3.8-flash-tts` through the Gemini Developer API Interactions endpoint.
+5. The returned WAV audio is played through Android `AudioTrack`, and source/Persian text is sent to the existing captions UI.
 
-## Important limitations
-- Gemini Live requires internet, a valid API key, model access, and quota. A successful WebSocket handshake alone does not guarantee continuous translated audio.
-- Live translation quality and latency depend on network quality, service capacity, source audio quality, and quota. The app can retry transient connection failures but cannot guarantee uninterrupted service.
-- The source IPTV provider must be reachable and use a supported codec/protocol. Larger IPTV buffers reduce some stalls but increase startup delay and memory use.
-- Hardware microphone noise suppression/echo cancellation does not apply to decoded digital IPTV audio; the app processes ExoPlayer's PCM stream directly.
-- This archive is source code, not an installable APK. Build with JDK 17 and Android SDK 35. The project does not include a Gradle wrapper.
-- APK build and physical-device testing have not been performed in this environment.
+The app validates the key before enabling the online path. The key is sent in the `x-goog-api-key` HTTP header, not in a URL. TTS requests set `store:false`. Audio callbacks only enqueue data; API requests and audio playback run on background threads. Input, processing, and playback queues are bounded to limit memory growth and stale audio backlog.
+
+## Offline dubbing
+
+The existing Whisper + ML Kit + Piper/Gyro offline path is retained. `app/src/main/java/com/safatv/offlinedub/OfflineLanguageTools.kt` is byte-for-byte identical to the corresponding file in the uploaded source archive. No offline engine, model, or processing logic was edited in this package.
+
+## Important validation notes
+
+- This ZIP contains Android source code, not an installable APK.
+- The uploaded ZIP's README called itself 0.8.10, but its Gradle `versionName` was 0.8.9. This package sets `versionName` to 0.8.11 and `versionCode` to 39.
+- The staged online flow follows the current Gemini Developer API request formats, but it has **not** been built with Android Gradle Plugin/SDK in this environment, tested with a real user API key, or tested on a physical Android device. Access to each model, billing/quota, and service availability still depend on the user's Google AI Studio project/key.
+- Three sequential cloud stages add latency. This is a real translation/dubbing pipeline, not a sub-second simultaneous interpreter; network and model response time determine the delay.
+- If an API key can list models but lacks access to a specific transcription, translation, or TTS model, that stage will show an HTTP error. A successful key check alone does not prove all three models are enabled.
 
 ## Build
-Open the project in Android Studio with JDK 17 and Android SDK 35, then run `assembleDebug`.
 
-
-## نسخه 0.8.7
-- اصلاح ساختار پیام setup در Gemini Live Translate: تنظیمات input/output transcription در سطح صحیح و translationConfig در generationConfig قرار گرفت.
-- جداسازی دسترسی نشست Gemini از وضعیت Compose در نخ صوتی ExoPlayer با AtomicReference برای کاهش خطر خطا هنگام تعویض شبکه.
-- افزایش ظرفیت صف محدود ارسال صوت برای تحمل مکث‌های کوتاه زمان‌بندی.
-- پاک‌سازی آرشیو سورس برای جلوگیری از خطای استخراج ناشی از ورودی‌های نامعتبر ZIP.
-
-
-## نسخه 0.8.10 — بهبود مسیر دوبله آفلاین و بازبینی منبع
-- کاهش تخصیص حافظه در مسیر صوت زنده با حذف کپی اضافه PCM در callback پخش‌کننده.
-- انتقال آزادسازی AudioTrack و پاک‌سازی اتصال OkHttp به نخ پس‌زمینه برای جلوگیری از مکث رابط کاربری هنگام بستن نشست.
-- افزایش نسخه برنامه به 0.8.9 (versionCode 38).
-- مترجم ML Kit برای هر زبان بین جمله‌ها دوباره استفاده می‌شود تا سربار ساخت مترجم در هر جمله حذف شود.
-- بررسی آماده‌بودن مدل ترجمه فقط برای زبان مبدأ انجام می‌شود؛ الزام اضافی مدل فارسیِ مقصد که می‌توانست ترجمه آماده را مسدود کند حذف شد.
-- صف جمله‌های دوبله آفلاین از ۱۲ به ۲ کاهش یافت و قدیمی‌ترین جمله‌های عقب‌افتاده حذف می‌شوند تا صدا ده‌ها ثانیه از تصویر عقب نماند.
-- سرعت صدای فارسی از 1.06 به 1.02 تنظیم شد تا وضوح گفتار بهتر حفظ شود و همچنان کمی سریع‌تر از سرعت پایه باشد.
-- نسخه اندروید به 0.8.10 (versionCode 38) افزایش یافت.
-- بخش‌های آفلاین از جمله مدل Whisper و صدای Gyro حفظ شده‌اند؛ منطق مسیر آفلاین برای رفع تأخیر و خطای بررسی مدل ترجمه اصلاح شده است.
-
-### وضعیت اعتبارسنجی
-این بسته سورس بازبینی‌شده است، نه APK تأییدشده. در محیط تهیه این بسته Android SDK/Gradle برای اجرای assembleDebug و دستگاه اندرویدی برای آزمون واقعی در دسترس نبودند؛ بنابراین ساخت APK، تأخیر واقعی و کیفیت دوبله هنوز نیازمند آزمون build و گوشی است. مدل Live Translate در مستندات فعلی Google Cloud به مسیر Gemini platform/Enterprise معرفی شده است؛ پیش از انتشار عمومی، سازگاری احراز هویت کلید Developer API برای پروژه و حساب واقعی باید تأیید شود.
+Open the project in Android Studio with JDK 17 and Android SDK 35, then run `assembleDebug`. The GitHub Actions workflow in `.github/workflows/build-apk.yml` can also build a debug APK.
