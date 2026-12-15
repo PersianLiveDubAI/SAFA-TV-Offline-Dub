@@ -59,7 +59,7 @@ class GeminiLiveDubbing(
     private val playback = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
         ArrayBlockingQueue(2), { r -> Thread(r, "Safa-Gemini-TTS-Playback").apply { isDaemon = true } },
         ThreadPoolExecutor.DiscardOldestPolicy())
-    private val pending = ArrayList<Short>(INPUT_RATE * 4)
+    private val pending = ArrayList<Short>(INPUT_RATE * 3)
     private var quietSamples = 0
     private var speechSamples = 0
     private var wasSpeaking = false
@@ -110,13 +110,13 @@ class GeminiLiveDubbing(
         }
         for (sample in samples) pending.add(sample)
         if (voiced) { speechSamples += samples.size; quietSamples = 0 } else quietSamples += samples.size
-        val maxReached = pending.size >= INPUT_RATE * 7 / 2
-        val silenceReached = speechSamples >= INPUT_RATE * 35 / 100 && quietSamples >= INPUT_RATE * 22 / 100
+        val maxReached = pending.size >= INPUT_RATE * 3
+        val silenceReached = speechSamples >= INPUT_RATE * 35 / 100 && quietSamples >= INPUT_RATE * 18 / 100
         if (maxReached || silenceReached) flushPhrase()
     }
 
     @Synchronized private fun flushPhrase() {
-        if (pending.size < INPUT_RATE * 35 / 100 || speechSamples < INPUT_RATE / 5) {
+        if (pending.size < INPUT_RATE * 28 / 100 || speechSamples < INPUT_RATE * 18 / 100) {
             pending.clear(); speechSamples = 0; quietSamples = 0; wasSpeaking = false; return
         }
         val trim = if (quietSamples > 0) minOf(quietSamples, pending.size / 4) else 0

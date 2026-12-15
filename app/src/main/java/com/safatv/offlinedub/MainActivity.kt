@@ -43,6 +43,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -188,8 +189,9 @@ private fun SafaTvMainApp() {
     var geminiStatus by remember { mutableStateOf("وضعیت Gemini هنوز بررسی نشده است.") }
     var geminiCaption by remember { mutableStateOf("") }
     var geminiSourceCaption by remember { mutableStateOf("") }
+    var showSubtitles by remember { mutableStateOf(true) }
     var onlineDubVolume by remember { mutableFloatStateOf(1f) }
-    var playOriginalDuringDub by remember { mutableStateOf(false) }
+    var playOriginalDuringDub by remember { mutableStateOf(true) }
     LaunchedEffect(volume, dubbingPlaybackActive, offlineDub, geminiReady, playOriginalDuringDub) { player.volume = if (dubbingPlaybackActive || offlineDub || geminiReady) { if (playOriginalDuringDub) (volume * 0.18f).coerceIn(0f, 1f) else 0f } else volume }
     var categories by remember { mutableStateOf(listOf("ایران", "اروپا", "ترکیه")) }
     var selectedCategory by remember { mutableStateOf("همه") }
@@ -344,6 +346,27 @@ private fun SafaTvMainApp() {
                                 contentPadding=PaddingValues(10.dp)) {
                                 Icon(Icons.Default.Close, "بازگشت به فهرست")
                             }
+                            FilledTonalButton(
+                                onClick = { showSubtitles = !showSubtitles },
+                                modifier = Modifier.align(Alignment.TopEnd).padding(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) { Text(if (showSubtitles) "زیرنویس روشن" else "زیرنویس خاموش", fontSize = 11.sp) }
+                            if (showSubtitles && (geminiEnabled || offlineDub) && geminiCaption.isNotBlank()) {
+                                Text(
+                                    text = geminiCaption,
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.align(Alignment.BottomCenter)
+                                        .fillMaxWidth(0.86f).padding(bottom = 34.dp, start = 8.dp, end = 8.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color(0xCC160A2B))
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
                         }
                     } else {
                         CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
@@ -435,15 +458,30 @@ private fun SafaTvMainApp() {
                                             change.consume()
                                         }
                                     }) { }
-                                    if (geminiEnabled && (geminiCaption.isNotBlank() || geminiSourceCaption.isNotBlank())) {
-                                        Column(Modifier.align(Alignment.BottomCenter).padding(horizontal = 24.dp, vertical = 42.dp)
-                                            .clip(RoundedCornerShape(8.dp)).background(Color(0xCC160A2B)).padding(horizontal = 14.dp, vertical = 7.dp)) {
-                                            if (geminiSourceCaption.isNotBlank()) Text("گفتار اصلی: $geminiSourceCaption", color = Color(0xFFD8D0E8), fontSize = 12.sp)
-                                            if (geminiCaption.isNotBlank()) Text(geminiCaption, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                                        }
+                                    if (showSubtitles && (geminiEnabled || offlineDub) && geminiCaption.isNotBlank()) {
+                                        Text(
+                                            text = geminiCaption,
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.align(Alignment.BottomCenter)
+                                                .fillMaxWidth(0.86f).padding(bottom = 42.dp, start = 8.dp, end = 8.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(Color(0xCC160A2B))
+                                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
                                     }
-                                    IconButton(onClick={full=true}, modifier=Modifier.align(Alignment.TopEnd).padding(5.dp)) {
-                                        Icon(Icons.Default.Fullscreen, "بزرگ‌نمایی", tint=Gold)
+                                    Row(Modifier.align(Alignment.TopEnd).padding(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        FilledTonalButton(
+                                            onClick = { showSubtitles = !showSubtitles },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
+                                        ) { Text(if (showSubtitles) "CC ✓" else "CC ×", fontSize = 11.sp) }
+                                        IconButton(onClick={full=true}) {
+                                            Icon(Icons.Default.Fullscreen, "بزرگ‌نمایی", tint=Gold)
+                                        }
                                     }
                                     FilledTonalButton(onClick={tab=true}, modifier=Modifier.align(Alignment.BottomEnd).padding(8.dp), contentPadding=PaddingValues(horizontal=8.dp, vertical=3.dp)) {
                                         Icon(Icons.Default.Settings, null); Text("ابزارها", fontSize=13.sp)

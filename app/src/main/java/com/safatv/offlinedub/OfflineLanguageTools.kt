@@ -312,7 +312,7 @@ fun OfflineLanguageTools(
                         task = "transcribe"
                     ),
                     tokens = File(w, "base-tokens.txt").absolutePath,
-                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 3),
+                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(3, 4),
                     provider = "cpu",
                     modelType = "whisper"
                 )
@@ -405,6 +405,7 @@ fun OfflineLanguageTools(
         val translated = if (language.translateCode == TranslateLanguage.PERSIAN) sourceText
             else translateOffline(sourceText, language)
         translatedText = translated
+        onGeminiTranscript(sourceText, translated)
         status = "ترجمه انجام شد؛ صدای فارسی در حال پخش است."
         onDubbingPlaybackChange(true)
         try { speakPersian(translated) } finally { onDubbingPlaybackChange(false) }
@@ -479,15 +480,15 @@ fun OfflineLanguageTools(
         }
 
         val phrase = ArrayList<Float>(SAMPLE_RATE * 6)
-        val preRoll = FloatArray(SAMPLE_RATE * 24 / 100)
+        val preRoll = FloatArray(SAMPLE_RATE * 18 / 100)
         var preWrite = 0
         var preCount = 0
         var quietSamples = 0
         var speechSamples = 0
         var speechSeen = false
         var noiseFloor = 0.0022f
-        val endSilenceSamples = (SAMPLE_RATE * 0.34f).toInt()
-        val maxPhraseSamples = SAMPLE_RATE * 6
+        val endSilenceSamples = (SAMPLE_RATE * 0.22f).toInt()
+        val maxPhraseSamples = SAMPLE_RATE * 4
 
         try {
             while (offlineDub) {
@@ -500,7 +501,7 @@ fun OfflineLanguageTools(
                     energy += value * value
                 }
                 val rms = kotlin.math.sqrt(energy / chunk.size).toFloat()
-                val threshold = maxOf(0.0024f, noiseFloor * 2.15f)
+                val threshold = maxOf(0.0021f, noiseFloor * 2.0f)
                 val voiced = rms > threshold
 
                 if (!speechSeen) {
