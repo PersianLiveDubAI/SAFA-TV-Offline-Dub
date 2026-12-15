@@ -312,7 +312,7 @@ fun OfflineLanguageTools(
                         task = "transcribe"
                     ),
                     tokens = File(w, "base-tokens.txt").absolutePath,
-                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(3, 4),
+                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 3),
                     provider = "cpu",
                     modelType = "whisper"
                 )
@@ -326,7 +326,7 @@ fun OfflineLanguageTools(
                         tokens = File(v, "tokens.txt").absolutePath,
                         dataDir = File(v, "espeak-ng-data").absolutePath
                     ),
-                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 3),
+                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(1, 2),
                     debug = false,
                     provider = "cpu"
                 ),
@@ -460,7 +460,10 @@ fun OfflineLanguageTools(
         }
         PlayerAudioTap.addListener(tapListener)
 
-        val worker = launch(Dispatchers.Default) {
+        // ASR and Persian dubbing run in separate workers. Previously TTS playback
+        // blocked Whisper decoding, causing the recognizer to fall behind the live stream.
+        val recognizedQueue = Channel<String>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val recognitionWorker = launch(Dispatchers.Default) {
             for (audio in phraseQueue) {
                 processing = true
                 try {
@@ -469,13 +472,24 @@ fun OfflineLanguageTools(
                         stream.acceptWaveform(audio, SAMPLE_RATE)
                         newRecognizer.decode(stream)
                         val text = newRecognizer.getResult(stream).text.trim()
-                        if (text.isNotBlank()) translateAndSpeak(text, language)
+                        if (text.isNotBlank()) recognizedQueue.trySend(text)
                     } finally { stream.release() }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (e: Exception) {
-                    status = "خطای پردازش آفلاین: ${e.localizedMessage ?: "نامشخص"}"
+                    status = "خطای تشخیص آفلاین: ${e.localizedMessage ?: "نامشخص"}"
                 } finally { processing = false }
+            }
+        }
+        val dubbingWorker = launch(Dispatchers.Default) {
+            for (text in recognizedQueue) {
+                try {
+                    translateAndSpeak(text, language)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    status = "خطای ترجمه یا دوبله آفلاین: ${e.localizedMessage ?: "نامشخص"}"
+                }
             }
         }
 
@@ -487,8 +501,8 @@ fun OfflineLanguageTools(
         var speechSamples = 0
         var speechSeen = false
         var noiseFloor = 0.0022f
-        val endSilenceSamples = (SAMPLE_RATE * 0.22f).toInt()
-        val maxPhraseSamples = SAMPLE_RATE * 4
+        val endSilenceSamples = (SAMPLE_RATE * 0.18f).toInt()
+        val maxPhraseSamples = SAMPLE_RATE * 3
 
         try {
             while (offlineDub) {
@@ -550,8 +564,13 @@ fun OfflineLanguageTools(
             PlayerAudioTap.removeListener(tapListener)
             audioChunks.close()
             phraseQueue.close()
-            worker.cancel()
-            withContext(NonCancellable) { worker.join() }
+            recognitionWorker.cancel()
+            recognizedQueue.close()
+            dubbingWorker.cancel()
+            withContext(NonCancellable) {
+                recognitionWorker.join()
+                dubbingWorker.join()
+            }
             listening = false
             processing = false
             try { newRecognizer.release() } catch (_: Exception) { }

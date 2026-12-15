@@ -110,7 +110,7 @@ class GeminiLiveDubbing(
         }
         for (sample in samples) pending.add(sample)
         if (voiced) { speechSamples += samples.size; quietSamples = 0 } else quietSamples += samples.size
-        val maxReached = pending.size >= INPUT_RATE * 3
+        val maxReached = pending.size >= INPUT_RATE * 5 / 2
         val silenceReached = speechSamples >= INPUT_RATE * 35 / 100 && quietSamples >= INPUT_RATE * 18 / 100
         if (maxReached || silenceReached) flushPhrase()
     }

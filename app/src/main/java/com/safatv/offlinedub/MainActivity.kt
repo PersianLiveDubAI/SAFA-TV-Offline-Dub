@@ -141,7 +141,7 @@ private fun SafaTvMainApp() {
     val player = remember {
         // Larger buffers and longer network timeouts help streams survive unstable/slow links.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(30_000, 180_000, 8_000, 18_000)
+            .setBufferDurationsMs(45_000, 240_000, 10_000, 25_000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val httpFactory = DefaultHttpDataSource.Factory()
