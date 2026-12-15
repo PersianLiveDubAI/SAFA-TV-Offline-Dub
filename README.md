@@ -29,3 +29,14 @@ The existing Whisper + ML Kit + Piper/Gyro offline path is retained. `app/src/ma
 ## Build
 
 Open the project in Android Studio with JDK 17 and Android SDK 35, then run `assembleDebug`. The GitHub Actions workflow in `.github/workflows/build-apk.yml` can also build a debug APK.
+
+
+## نسخه 0.8.14 — اصلاحات مسیر صوت و دوبله
+
+- مسیر PCM پخش‌کننده اکنون فقط بلوک صوت را کپی و به صف محدود پس‌زمینه می‌فرستد؛ downmix و resample خارج از مسیر حساس ExoPlayer انجام می‌شود.
+- دوبله آنلاین از یک درخواست چندوجهی Gemini Flash-Lite برای تشخیص متن اصلی و ترجمه فارسی استفاده می‌کند و سپس مدل Gemini Flash-Lite TTS صدا را تولید می‌کند.
+- زمان سکوت انتهایی برای تشخیص جمله آنلاین کاهش یافته و اندازه قطعه برای کاهش درخواست‌های پیاپی تنظیم شده است.
+- مدل آفلاین Whisper از Tiny به Base چندزبانه ارتقا یافته است. برای نصب نسخه جدید باید مدل Base دانلود شود؛ فایل‌های مدل Base نصب‌شده حدود 160 مگابایت‌اند و حافظه و پردازنده بیشتری مصرف می‌کنند.
+- سرعت صدای Piper/Gyro به 1.12 افزایش یافته است.
+- موتور ترجمه آفلاین همچنان Google ML Kit است؛ مدل ترجمه آن در این نسخه جایگزین نشده است.
+- این بسته سورس است. ساخت APK و آزمایش روی دستگاه Android در این محیط انجام نشده است.
