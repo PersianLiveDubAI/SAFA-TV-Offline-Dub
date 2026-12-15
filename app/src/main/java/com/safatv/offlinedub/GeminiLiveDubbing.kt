@@ -33,9 +33,8 @@ class GeminiLiveDubbing(
 ) {
     companion object {
         private const val API = "https://generativelanguage.googleapis.com/v1beta"
-        private const val TRANSCRIBE_MODEL = "gemini-3.5-transcribe"
         private const val TEXT_MODEL = "gemini-3.5-flash-lite"
-        private const val TTS_MODEL = "gemini-3.8-flash-tts"
+        private const val TTS_MODEL = "gemini-3.8-flash-lite-tts"
         private const val INPUT_RATE = 16000
     }
 
@@ -50,7 +49,7 @@ class GeminiLiveDubbing(
     @Volatile private var outputVolume = initialOutputVolume.coerceIn(0f, 1f)
     @Volatile private var activeTrack: AudioTrack? = null
     private val collector = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
-        ArrayBlockingQueue(32), { r -> Thread(r, "Safa-Gemini-PCM").apply { isDaemon = true } },
+        ArrayBlockingQueue(48), { r -> Thread(r, "Safa-Gemini-PCM").apply { isDaemon = true } },
         ThreadPoolExecutor.DiscardOldestPolicy())
     private val jobs = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
         ArrayBlockingQueue(2), { r -> Thread(r, "Safa-Gemini-Pipeline").apply { isDaemon = true } },
@@ -58,7 +57,7 @@ class GeminiLiveDubbing(
     private val playback = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
         ArrayBlockingQueue(8), { r -> Thread(r, "Safa-Gemini-TTS-Playback").apply { isDaemon = true } },
         ThreadPoolExecutor.DiscardOldestPolicy())
-    private val pending = ArrayList<Short>(INPUT_RATE * 4)
+    private val pending = ArrayList<Short>(INPUT_RATE * 5)
     private var quietSamples = 0
     private var speechSamples = 0
     private var wasSpeaking = false
@@ -97,7 +96,7 @@ class GeminiLiveDubbing(
         var energy = 0.0
         for (s in samples) { val v = s.toDouble() / 32768.0; energy += v * v }
         val rms = sqrt(energy / samples.size).toFloat()
-        val voiced = rms > 0.0065f
+        val voiced = rms > 0.0048f
         if (!wasSpeaking && !voiced) {
             for (s in samples) { preRoll[preWrite] = s; preWrite = (preWrite + 1) % preRoll.size; if (preCount < preRoll.size) preCount++ }
             return
@@ -110,8 +109,8 @@ class GeminiLiveDubbing(
         }
         pending.addAll(samples.toList())
         if (voiced) { speechSamples += samples.size; quietSamples = 0 } else quietSamples += samples.size
-        val maxReached = pending.size >= INPUT_RATE * 3
-        val silenceReached = speechSamples >= INPUT_RATE / 2 && quietSamples >= INPUT_RATE * 45 / 100
+        val maxReached = pending.size >= INPUT_RATE * 4
+        val silenceReached = speechSamples >= INPUT_RATE / 2 && quietSamples >= INPUT_RATE * 32 / 100
         if (maxReached || silenceReached) flushPhrase()
     }
 
@@ -128,15 +127,11 @@ class GeminiLiveDubbing(
     private fun processPhrase(samples: ShortArray) {
         if (closed.get()) return
         try {
-            onStatus("۱/۳ تشخیص گفتار…")
-            val source = transcribe(samples)
-            if (source.isBlank()) return
-            onTranscript(source, "")
-            onStatus("۲/۳ ترجمه به فارسی…")
-            val persian = translate(source)
-            if (persian.isBlank()) return
+            onStatus("۱/۲ تشخیص گفتار و ترجمه فارسی…")
+            val (source, persian) = transcribeAndTranslate(samples)
+            if (source.isBlank() || persian.isBlank()) return
             onTranscript(source, persian)
-            onStatus("۳/۳ تولید صدای فارسی…")
+            onStatus("۲/۲ تولید صدای فارسی…")
             val wav = synthesize(persian)
             if (wav.isNotEmpty() && !closed.get()) {
                 onStatus("دوبله فارسی در حال پخش است.")
@@ -147,16 +142,17 @@ class GeminiLiveDubbing(
         }
     }
 
-    private fun generate(model: String, parts: JSONArray, responseAudio: Boolean = false): JSONObject {
+    private fun generate(model: String, parts: JSONArray, responseAudio: Boolean = false, jsonResponse: Boolean = false): JSONObject {
         val generation = JSONObject()
         if (responseAudio) {
             generation.put("responseModalities", JSONArray().put("AUDIO"))
             generation.put("speechConfig", JSONObject().put("voiceConfig", JSONObject()
                 .put("prebuiltVoiceConfig", JSONObject().put("voiceName", "Kore"))))
         }
+        if (jsonResponse) generation.put("responseMimeType", "application/json")
         val payload = JSONObject().put("contents", JSONArray().put(JSONObject()
             .put("role", "user").put("parts", parts)))
-        if (responseAudio) payload.put("generationConfig", generation)
+        if (responseAudio || jsonResponse) payload.put("generationConfig", generation)
         val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
         val request = Request.Builder().url("$API/models/$model:generateContent")
             .header("x-goog-api-key", apiKey).post(body).build()
@@ -176,27 +172,25 @@ class GeminiLiveDubbing(
         return buildString { for (i in 0 until parts.length()) append(parts.optJSONObject(i)?.optString("text").orEmpty()) }.trim()
     }
 
-    private fun transcribe(samples: ShortArray): String {
+    /**
+     * One multimodal Gemini request performs verbatim recognition and Persian translation.
+     * This removes one complete network round-trip from the live dubbing pipeline.
+     */
+    private fun transcribeAndTranslate(samples: ShortArray): Pair<String, String> {
         val audioPart = JSONObject().put("inlineData", JSONObject()
             .put("mimeType", "audio/wav")
             .put("data", Base64.encodeToString(toWav(samples, INPUT_RATE), Base64.NO_WRAP)))
-        val prompt = JSONObject().put("text", "Transcribe only the spoken words exactly as heard. Do not translate, summarize, or add explanations. Return only the transcript.")
-        val result = generate(TRANSCRIBE_MODEL, JSONArray().put(prompt).put(audioPart))
-        val parts = result.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-            ?: return responseText(result)
-        for (i in 0 until parts.length()) {
-            val part = parts.optJSONObject(i) ?: continue
-            val transcript = part.optJSONObject("audioTranscription")?.optString("text").orEmpty()
-            if (transcript.isNotBlank()) return transcript.trim()
-            val text = part.optString("text").orEmpty()
-            if (text.isNotBlank()) return text.trim()
+        val prompt = JSONObject().put("text",
+            "Listen to the supplied audio. First transcribe the spoken dialogue verbatim in its original language, preserving names and meaning. Then translate that transcript into natural spoken Persian (Farsi). Do not summarize or omit words. Return only a JSON object with exactly these string fields: source_text and persian_translation.")
+        val result = generate(TEXT_MODEL, JSONArray().put(prompt).put(audioPart), jsonResponse = true)
+        val raw = responseText(result)
+        val jsonText = raw.substringAfter("{", "").let { body ->
+            if (body.isBlank()) "" else "{$body".substringBeforeLast("}") + "}"
         }
-        return ""
-    }
-
-    private fun translate(source: String): String {
-        val prompt = JSONObject().put("text", "Translate the following spoken dialogue into natural, concise Persian (Farsi). Preserve names, meaning, and tone. Return only the Persian translation, with no explanation:\n$source")
-        return responseText(generate(TEXT_MODEL, JSONArray().put(prompt)))
+        val parsed = runCatching { JSONObject(jsonText) }.getOrElse {
+            throw IOException("پاسخ تشخیص و ترجمه Gemini قالب JSON معتبر ندارد.")
+        }
+        return parsed.optString("source_text").trim() to parsed.optString("persian_translation").trim()
     }
 
     private fun synthesize(text: String): ByteArray {
@@ -205,7 +199,12 @@ class GeminiLiveDubbing(
             .put("model", TTS_MODEL)
             .put("input", JSONArray().put(JSONObject()
                 .put("type", "user_input")
-                .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", text)))))
+                .put("content", JSONArray().put(JSONObject()
+                .put("type", "text")
+                .put("text", text)
+                .put("annotations", JSONArray().put(JSONObject()
+                    .put("type", "speech_metadata")
+                    .put("style", "natural conversational Persian, clear articulation, moderately brisk pace")))))))
             .put("store", false)
             .put("response_format", JSONObject().put("type", "audio"))
             .put("generation_config", JSONObject().put("speech_config", JSONArray()
