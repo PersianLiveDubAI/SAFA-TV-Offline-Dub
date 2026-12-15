@@ -1,4 +1,4 @@
-# SAFA-TV Offline Dub 0.8.11
+# SAFA-TV Offline Dub 0.8.16
 
 Android IPTV player with separate online and offline Persian dubbing paths.
 
@@ -40,3 +40,12 @@ Open the project in Android Studio with JDK 17 and Android SDK 35, then run `ass
 - سرعت صدای Piper/Gyro به 1.12 افزایش یافته است.
 - موتور ترجمه آفلاین همچنان Google ML Kit است؛ مدل ترجمه آن در این نسخه جایگزین نشده است.
 - این بسته سورس است. ساخت APK و آزمایش روی دستگاه Android در این محیط انجام نشده است.
+
+
+## نسخه 0.8.16
+
+- کاهش صف‌های معوق دوبله آنلاین و حذف یک کپی اضافی از PCM.
+- اصلاح شکل درخواست TTS تک‌گوینده Gemini.
+- کاهش هزینه کپی PCM در مسیر پخش اصلی ExoPlayer.
+- افزایش زمینه گفتار Whisper آفلاین، تنظیم صف ورودی و روان‌ترشدن سرعت صدای فارسی Piper/Gyro.
+- برای جزئیات و محدودیت‌های آزمون، فایل `CHANGES-0.8.16-FA.md` را ببینید.
