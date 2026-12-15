@@ -211,16 +211,18 @@ class GeminiLiveDubbing(
 
     fun sendAudio(samples16k: ShortArray) {
         if (closed.get() || samples16k.isEmpty()) return
-        val copy = samples16k.copyOf()
+        // PlayerPcmTap publishes a fresh ShortArray for each callback; it is not
+        // reused or mutated after publication, so queue it directly to avoid an
+        // extra allocation/copy on ExoPlayer's real-time audio thread.
         runCatching {
             audioSender.execute {
                 if (closed.get()) return@execute
                 // ExoPlayer may deliver 5–20 ms processor blocks. Coalesce them into
                 // regular 100 ms frames so the Live API receives a stable real-time cadence.
                 var offset = 0
-                while (offset < copy.size && !closed.get()) {
-                    val take = minOf(inputFrame.size - inputFrameCount, copy.size - offset)
-                    copy.copyInto(inputFrame, inputFrameCount, offset, offset + take)
+                while (offset < samples16k.size && !closed.get()) {
+                    val take = minOf(inputFrame.size - inputFrameCount, samples16k.size - offset)
+                    samples16k.copyInto(inputFrame, inputFrameCount, offset, offset + take)
                     inputFrameCount += take
                     offset += take
                     if (inputFrameCount == inputFrame.size) {
@@ -290,17 +292,19 @@ class GeminiLiveDubbing(
         socket?.close(1000, "User disabled Gemini Live")
         audioSender.shutdownNow()
         audioWriter.shutdownNow()
-        runCatching { outputTrack?.pause(); outputTrack?.flush(); outputTrack?.release() }
+        val trackToRelease = outputTrack
         outputTrack = null
         outputStarted = false
         inputFrameCount = 0
-        // close() is called from Compose/UI lifecycle callbacks. Evicting the
-        // OkHttp pool can synchronously close TLS sockets and trigger
-        // NetworkOnMainThreadException on Android. Perform all network cleanup
-        // on a dedicated background thread instead.
+        // Lifecycle callbacks may run on the main thread. Release AudioTrack and
+        // tear down OkHttp/TLS resources on the cleanup executor to avoid UI stalls
+        // and NetworkOnMainThreadException during socket cleanup.
         runCatching {
             cleanupExecutor.execute {
                 try {
+                    runCatching { trackToRelease?.pause() }
+                    runCatching { trackToRelease?.flush() }
+                    runCatching { trackToRelease?.release() }
                     client.connectionPool.evictAll()
                 } catch (_: Exception) {
                     // Cleanup must never crash the activity.

@@ -26,6 +26,7 @@ import com.google.mlkit.common.model.RemoteModelManager
 import com.google.mlkit.nl.translate.TranslateRemoteModel
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
+import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.GenerationConfig
@@ -44,6 +45,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.tasks.await
@@ -53,6 +55,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.ConcurrentHashMap
 import java.net.HttpURLConnection
 import java.net.URL
 import android.util.Base64
@@ -122,6 +125,9 @@ fun OfflineLanguageTools(
     var speechProgress by remember { mutableFloatStateOf(0f) }
     var voiceProgress by remember { mutableFloatStateOf(0f) }
     val translationDownloaded = remember { mutableStateMapOf<String, Boolean>() }
+    // Reuse ML Kit translators between phrases; creating/closing one per phrase adds avoidable latency.
+    val translatorCache = remember { mutableMapOf<String, Translator>() }
+    val verifiedTranslationLanguages = remember { ConcurrentHashMap.newKeySet<String>() }
     val translationDownloading = remember { mutableStateMapOf<String, Boolean>() }
     var modelReady by remember { mutableStateOf(false) }
     var voiceReady by remember { mutableStateOf(false) }
@@ -263,10 +269,8 @@ fun OfflineLanguageTools(
         languages.filter { it.translateCode != TranslateLanguage.PERSIAN }.forEach { language ->
             runCatching {
                 val sourceModel = TranslateRemoteModel.Builder(language.translateCode).build()
-                val persianModel = TranslateRemoteModel.Builder(TranslateLanguage.PERSIAN).build()
                 translationDownloaded[language.translateCode] =
-                    RemoteModelManager.getInstance().isModelDownloaded(sourceModel).await() &&
-                    RemoteModelManager.getInstance().isModelDownloaded(persianModel).await()
+                    RemoteModelManager.getInstance().isModelDownloaded(sourceModel).await()
             }.onFailure { translationDownloaded[language.translateCode] = false }
         }
     }
@@ -280,7 +284,12 @@ fun OfflineLanguageTools(
     }
 
     DisposableEffect(context) {
-        onDispose { stopEngines() }
+        onDispose {
+            stopEngines()
+            translatorCache.values.forEach { runCatching { it.close() } }
+            translatorCache.clear()
+            verifiedTranslationLanguages.clear()
+        }
     }
 
     suspend fun loadEngines(language: SpeechLanguage) = withContext(Dispatchers.Default) {
@@ -332,7 +341,7 @@ fun OfflineLanguageTools(
 
     suspend fun speakPersian(text: String) = withContext(Dispatchers.Default) {
         val engine = tts ?: throw IllegalStateException("مدل صدای فارسی بارگذاری نشده است")
-        val audio = engine.generateWithConfig(text, GenerationConfig(sid = 0, speed = 1.06f, silenceScale = 0.05f))
+        val audio = engine.generateWithConfig(text, GenerationConfig(sid = 0, speed = 1.02f, silenceScale = 0.05f))
         // Trim only long trailing near-silence while preserving a short natural speech tail.
         val lastAudible = audio.samples.indexOfLast { kotlin.math.abs(it) > 0.004f }
         val trimmedEnd = if (lastAudible >= 0) minOf(audio.samples.size, lastAudible + audio.sampleRate / 10) else audio.samples.size
@@ -370,18 +379,24 @@ fun OfflineLanguageTools(
     }
 
     suspend fun translateOffline(sourceText: String, language: SpeechLanguage): String {
-        val translator = Translation.getClient(TranslatorOptions.Builder()
-            .setSourceLanguage(language.translateCode)
-            .setTargetLanguage(TranslateLanguage.PERSIAN).build())
-        return try {
+        val code = language.translateCode
+        if (code !in verifiedTranslationLanguages) {
             val manager = RemoteModelManager.getInstance()
-            val sourceModel = TranslateRemoteModel.Builder(language.translateCode).build()
-            val persianModel = TranslateRemoteModel.Builder(TranslateLanguage.PERSIAN).build()
-            val ready = manager.isModelDownloaded(sourceModel).await() &&
-                manager.isModelDownloaded(persianModel).await()
-            check(ready) { "مدل ترجمه آفلاین ${language.title} یا فارسی نصب نیست." }
-            translator.translate(sourceText).await()
-        } finally { translator.close() }
+            val sourceModel = TranslateRemoteModel.Builder(code).build()
+            // ML Kit downloads the source-language model for source -> target translation.
+            // Persian is the target here; requiring a separate Persian source model wrongly
+            // blocked otherwise-ready offline translation pairs.
+            check(manager.isModelDownloaded(sourceModel).await()) {
+                "مدل ترجمه آفلاین ${language.title} نصب نیست."
+            }
+            verifiedTranslationLanguages.add(code)
+        }
+        val translator = translatorCache.getOrPut(code) {
+            Translation.getClient(TranslatorOptions.Builder()
+                .setSourceLanguage(code)
+                .setTargetLanguage(TranslateLanguage.PERSIAN).build())
+        }
+        return translator.translate(sourceText).await()
     }
 
     suspend fun translateAndSpeak(sourceText: String, language: SpeechLanguage) {
@@ -435,7 +450,9 @@ fun OfflineLanguageTools(
         status = "شنود صدای داخلی ExoPlayer فعال است؛ ضبط در زمان پردازش متوقف نمی‌شود."
 
         val audioChunks = Channel<ShortArray>(capacity = 128)
-        val phraseQueue = Channel<FloatArray>(capacity = 12)
+        // Keep only a short backlog. A long FIFO made the dub play tens of seconds late
+        // on slower phones; dropping the oldest stale phrase keeps output near live playback.
+        val phraseQueue = Channel<FloatArray>(capacity = 2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val tapListener: (ShortArray) -> Unit = { samples ->
             // Never block ExoPlayer's audio thread. If the CPU falls behind, drop this chunk.
             audioChunks.trySend(samples.copyOf())
@@ -517,9 +534,8 @@ fun OfflineLanguageTools(
                     val usable = (phrase.size - trim).coerceAtLeast(SAMPLE_RATE / 4)
                     val raw = FloatArray(usable) { phrase[it] }
                     val enhanced = enhanceSpeechAudio(raw)
-                    if (phraseQueue.trySend(enhanced).isFailure) {
-                        status = "پردازشگر آفلاین عقب افتاده؛ بخشی از گفتار برای جلوگیری از تأخیر حذف شد."
-                    }
+                    phraseQueue.trySend(enhanced)
+                    status = "گفتار دریافت شد؛ پردازش با صف کوتاه برای کاهش تأخیر ادامه دارد."
                     phrase.clear()
                     speechSeen = false
                     quietSamples = 0
@@ -775,12 +791,12 @@ fun OfflineLanguageTools(
                             try {
                                 translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
                                 val sourceModel = TranslateRemoteModel.Builder(language.translateCode).build()
-                                val persianModel = TranslateRemoteModel.Builder(TranslateLanguage.PERSIAN).build()
                                 val manager = RemoteModelManager.getInstance()
-                                val bothReady = manager.isModelDownloaded(sourceModel).await() && manager.isModelDownloaded(persianModel).await()
-                                check(bothReady) { "مدل زبان مبدأ یا مدل فارسی هنوز نصب نشده است." }
+                                val sourceReady = manager.isModelDownloaded(sourceModel).await()
+                                check(sourceReady) { "مدل زبان مبدأ هنوز نصب نشده است." }
                                 translationDownloaded[language.translateCode] = true
-                                status = "✓ مدل‌های ${language.title} و فارسی نصب شدند و ترجمه آفلاین آماده است."
+                                verifiedTranslationLanguages.add(language.translateCode)
+                                status = "✓ مدل ترجمه ${language.title} نصب شد و ترجمه آفلاین آماده است."
                             } catch (e: Exception) {
                                 status = "دانلود مدل ترجمه ${language.title} ناموفق بود: ${e.localizedMessage ?: "خطا"}"
                             } finally { translator.close(); translationDownloading[language.translateCode] = false }
