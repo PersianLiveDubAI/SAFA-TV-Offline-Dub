@@ -1,51 +1,43 @@
-# SAFA-TV Offline Dub 0.8.16
+# SAFA TV Offline Dub 0.8.23
 
-Android IPTV player with separate online and offline Persian dubbing paths.
+Android IPTV player with online live Persian translation/dubbing and offline Persian dubbing.
 
-## Online dubbing — 0.8.11
+## Online live dubbing
 
-The online path is a staged pipeline using each user's own Gemini Developer API key:
+The online path now uses the Gemini Live Translation WebSocket API (`gemini-4-live-translate`) instead of waiting for two sequential HTTP operations for every phrase.
 
-1. ExoPlayer decoded audio is tapped as mono PCM16 at 16 kHz.
-2. Short speech segments are sent to `gemini-3.5-transcribe` for speech-to-text.
-3. The recognized text is translated to natural Persian by `gemini-3.5-flash-lite`.
-4. Persian text is synthesized by `gemini-3.8-flash-tts` through the Gemini Developer API Interactions endpoint.
-5. The returned WAV audio is played through Android `AudioTrack`, and source/Persian text is sent to the existing captions UI.
+- ExoPlayer audio is tapped as mono PCM16 at 16 kHz.
+- Audio is sent continuously in 100 ms packets over a persistent WebSocket.
+- Gemini Live Translate produces Persian translated audio as 24 kHz PCM chunks.
+- The returned audio is played continuously through a dedicated Android `AudioTrack`.
+- Input and output queues are bounded; old audio is discarded if the phone or network falls behind, rather than allowing a long stale backlog.
+- Input and output transcripts are forwarded to the existing caption UI.
 
-The app validates the key before enabling the online path. The key is sent in the `x-goog-api-key` HTTP header, not in a URL. TTS requests set `store:false`. Audio callbacks only enqueue data; API requests and audio playback run on background threads. Input, processing, and playback queues are bounded to limit memory growth and stale audio backlog.
+The online translation target is Persian (`fa`). The selected preset voice is Kore. A Gemini API key with access to `gemini-4-live-translate` is required. API quota, account eligibility, network quality, and Google's service response time still affect performance.
+
+## Original channel audio
+
+The original ExoPlayer audio is passed through unchanged by the PCM tap. While dubbing is active, the player is ducked to 42% of the selected source volume so the original remains audible beneath the Persian dub. The original-channel volume and Persian dubbing volume have separate controls.
 
 ## Offline dubbing
 
-The existing Whisper + ML Kit + Piper/Gyro offline path is retained. `app/src/main/java/com/safatv/offlinedub/OfflineLanguageTools.kt` is byte-for-byte identical to the corresponding file in the uploaded source archive. No offline engine, model, or processing logic was edited in this package.
+- Multilingual Whisper Tiny int8 is used for local speech recognition to reduce CPU and memory load compared with Whisper Base.
+- Google ML Kit on-device translation remains the offline translation engine; its language model must be downloaded before use.
+- Piper/Gyro remains the Persian offline TTS engine.
+- Phrase end-silence and maximum phrase duration were reduced to lower the recognition-to-dubbing delay.
 
-## Important validation notes
+Whisper Tiny is faster/lighter but can be less accurate than Whisper Base in difficult audio or some languages. Users must download the new Tiny model package after installing this version.
 
-- This ZIP contains Android source code, not an installable APK.
-- The uploaded ZIP's README called itself 0.8.10, but its Gradle `versionName` was 0.8.9. This package sets `versionName` to 0.8.11 and `versionCode` to 39.
-- The staged online flow follows the current Gemini Developer API request formats, but it has **not** been built with Android Gradle Plugin/SDK in this environment, tested with a real user API key, or tested on a physical Android device. Access to each model, billing/quota, and service availability still depend on the user's Google AI Studio project/key.
-- Three sequential cloud stages add latency. This is a real translation/dubbing pipeline, not a sub-second simultaneous interpreter; network and model response time determine the delay.
-- If an API key can list models but lacks access to a specific transcription, translation, or TTS model, that stage will show an HTTP error. A successful key check alone does not prove all three models are enabled.
+## Streaming and quality
+
+- The player uses a bounded live-TV buffer and longer network connection/read timeouts for unstable connections.
+- Per-channel quality preferences are saved by stream URL: Auto, 1080p, 720p, and 360p.
+- Quality caps are applied through Media3 track selection. They can only select a rendition that the channel's HLS/DASH stream actually provides. A single-rendition 1080p stream cannot be converted into a true 720p/360p rendition by the player.
+
+## Validation status
+
+This ZIP contains Android source code, not an installable APK. Kotlin source syntax was checked, but this environment did not have Android SDK/Gradle available to run a full Android build. The app has not been tested on a physical phone with a real Gemini API key, real IPTV streams, or offline models. Do not treat this as a fully device-validated release until the APK is built and those tests pass.
 
 ## Build
 
 Open the project in Android Studio with JDK 17 and Android SDK 35, then run `assembleDebug`. The GitHub Actions workflow in `.github/workflows/build-apk.yml` can also build a debug APK.
-
-
-## نسخه 0.8.14 — اصلاحات مسیر صوت و دوبله
-
-- مسیر PCM پخش‌کننده اکنون فقط بلوک صوت را کپی و به صف محدود پس‌زمینه می‌فرستد؛ downmix و resample خارج از مسیر حساس ExoPlayer انجام می‌شود.
-- دوبله آنلاین از یک درخواست چندوجهی Gemini Flash-Lite برای تشخیص متن اصلی و ترجمه فارسی استفاده می‌کند و سپس مدل Gemini Flash-Lite TTS صدا را تولید می‌کند.
-- زمان سکوت انتهایی برای تشخیص جمله آنلاین کاهش یافته و اندازه قطعه برای کاهش درخواست‌های پیاپی تنظیم شده است.
-- مدل آفلاین Whisper از Tiny به Base چندزبانه ارتقا یافته است. برای نصب نسخه جدید باید مدل Base دانلود شود؛ فایل‌های مدل Base نصب‌شده حدود 160 مگابایت‌اند و حافظه و پردازنده بیشتری مصرف می‌کنند.
-- سرعت صدای Piper/Gyro به 1.12 افزایش یافته است.
-- موتور ترجمه آفلاین همچنان Google ML Kit است؛ مدل ترجمه آن در این نسخه جایگزین نشده است.
-- این بسته سورس است. ساخت APK و آزمایش روی دستگاه Android در این محیط انجام نشده است.
-
-
-## نسخه 0.8.16
-
-- کاهش صف‌های معوق دوبله آنلاین و حذف یک کپی اضافی از PCM.
-- اصلاح شکل درخواست TTS تک‌گوینده Gemini.
-- کاهش هزینه کپی PCM در مسیر پخش اصلی ExoPlayer.
-- افزایش زمینه گفتار Whisper آفلاین، تنظیم صف ورودی و روان‌ترشدن سرعت صدای فارسی Piper/Gyro.
-- برای جزئیات و محدودیت‌های آزمون، فایل `CHANGES-0.8.16-FA.md` را ببینید.
