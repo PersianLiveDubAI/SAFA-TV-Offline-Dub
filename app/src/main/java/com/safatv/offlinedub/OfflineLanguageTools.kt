@@ -312,7 +312,7 @@ fun OfflineLanguageTools(
                         task = "transcribe"
                     ),
                     tokens = File(w, "base-tokens.txt").absolutePath,
-                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4),
+                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 3),
                     provider = "cpu",
                     modelType = "whisper"
                 )
@@ -326,7 +326,7 @@ fun OfflineLanguageTools(
                         tokens = File(v, "tokens.txt").absolutePath,
                         dataDir = File(v, "espeak-ng-data").absolutePath
                     ),
-                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4),
+                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 3),
                     debug = false,
                     provider = "cpu"
                 ),
@@ -341,7 +341,7 @@ fun OfflineLanguageTools(
 
     suspend fun speakPersian(text: String) = withContext(Dispatchers.Default) {
         val engine = tts ?: throw IllegalStateException("مدل صدای فارسی بارگذاری نشده است")
-        val audio = engine.generateWithConfig(text, GenerationConfig(sid = 0, speed = 1.16f, silenceScale = 0.025f))
+        val audio = engine.generateWithConfig(text, GenerationConfig(sid = 0, speed = 1.22f, silenceScale = 0.018f))
         // Trim only long trailing near-silence while preserving a short natural speech tail.
         val lastAudible = audio.samples.indexOfLast { kotlin.math.abs(it) > 0.004f }
         val trimmedEnd = if (lastAudible >= 0) minOf(audio.samples.size, lastAudible + audio.sampleRate / 10) else audio.samples.size
@@ -449,13 +449,13 @@ fun OfflineLanguageTools(
         listening = true
         status = "شنود صدای داخلی ExoPlayer فعال است؛ ضبط در زمان پردازش متوقف نمی‌شود."
 
-        val audioChunks = Channel<ShortArray>(capacity = 128)
+        val audioChunks = Channel<ShortArray>(capacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         // Keep only a short backlog. A long FIFO made the dub play tens of seconds late
         // on slower phones; dropping the oldest stale phrase keeps output near live playback.
         val phraseQueue = Channel<FloatArray>(capacity = 2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val tapListener: (ShortArray) -> Unit = { samples ->
             // Never block ExoPlayer's audio thread. If the CPU falls behind, drop this chunk.
-            audioChunks.trySend(samples.copyOf())
+            audioChunks.trySend(samples)
         }
         PlayerAudioTap.addListener(tapListener)
 
@@ -486,8 +486,8 @@ fun OfflineLanguageTools(
         var speechSamples = 0
         var speechSeen = false
         var noiseFloor = 0.0022f
-        val endSilenceSamples = (SAMPLE_RATE * 0.26f).toInt()
-        val maxPhraseSamples = SAMPLE_RATE * 4
+        val endSilenceSamples = (SAMPLE_RATE * 0.34f).toInt()
+        val maxPhraseSamples = SAMPLE_RATE * 6
 
         try {
             while (offlineDub) {

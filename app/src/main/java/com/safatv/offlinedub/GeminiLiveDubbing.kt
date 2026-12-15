@@ -51,13 +51,13 @@ class GeminiLiveDubbing(
     @Volatile private var activeRate = -1
     @Volatile private var activeChannels = -1
     private val collector = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
-        ArrayBlockingQueue(32), { r -> Thread(r, "Safa-Gemini-PCM").apply { isDaemon = true } },
+        ArrayBlockingQueue(8), { r -> Thread(r, "Safa-Gemini-PCM").apply { isDaemon = true } },
         ThreadPoolExecutor.DiscardOldestPolicy())
     private val jobs = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
-        ArrayBlockingQueue(3), { r -> Thread(r, "Safa-Gemini-Pipeline").apply { isDaemon = true } },
+        ArrayBlockingQueue(2), { r -> Thread(r, "Safa-Gemini-Pipeline").apply { isDaemon = true } },
         ThreadPoolExecutor.DiscardOldestPolicy())
     private val playback = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
-        ArrayBlockingQueue(8), { r -> Thread(r, "Safa-Gemini-TTS-Playback").apply { isDaemon = true } },
+        ArrayBlockingQueue(2), { r -> Thread(r, "Safa-Gemini-TTS-Playback").apply { isDaemon = true } },
         ThreadPoolExecutor.DiscardOldestPolicy())
     private val pending = ArrayList<Short>(INPUT_RATE * 4)
     private var quietSamples = 0
@@ -86,11 +86,10 @@ class GeminiLiveDubbing(
 
     fun setOutputVolume(value: Float) { outputVolume = value.coerceIn(0f, 1f); runCatching { activeTrack?.setVolume(outputVolume) } }
 
-    /** Called by the player's PCM tap. Work is copied and queued; this method never performs network I/O. */
+    /** Called by PlayerAudioTap with a fresh PCM array. Transfer it to the collector without a second copy. */
     fun sendAudio(samples16k: ShortArray) {
         if (closed.get() || samples16k.isEmpty()) return
-        val copy = samples16k.copyOf()
-        runCatching { collector.execute { collect(copy) } }
+        runCatching { collector.execute { collect(samples16k) } }
     }
 
     @Synchronized private fun collect(samples: ShortArray) {

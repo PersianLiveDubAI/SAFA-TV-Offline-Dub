@@ -34,14 +34,13 @@ object PlayerAudioTap {
     internal fun hasListeners(): Boolean = listeners.isNotEmpty()
 
     private fun acquireBuffer(required: Int): ByteArray {
-        var selected: ByteArray? = null
-        var remaining = bufferPool.size
-        while (remaining-- > 0) {
-            val candidate = bufferPool.poll() ?: break
-            if (selected == null && candidate.size >= required) selected = candidate
-            else bufferPool.offer(candidate)
-        }
-        return selected ?: ByteArray(required)
+        // PCM block sizes are normally stable; a single non-blocking pool read keeps
+        // the ExoPlayer render thread free of queue scans and unnecessary lock traffic.
+        val candidate = bufferPool.poll()
+        if (candidate == null) return ByteArray(required)
+        if (candidate.size >= required) return candidate
+        bufferPool.offer(candidate)
+        return ByteArray(required)
     }
 
     private fun recycle(chunk: PcmChunk?) {
