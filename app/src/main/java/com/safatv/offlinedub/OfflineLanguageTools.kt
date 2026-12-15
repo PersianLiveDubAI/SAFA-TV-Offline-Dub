@@ -341,7 +341,7 @@ fun OfflineLanguageTools(
 
     suspend fun speakPersian(text: String) = withContext(Dispatchers.Default) {
         val engine = tts ?: throw IllegalStateException("مدل صدای فارسی بارگذاری نشده است")
-        val audio = engine.generateWithConfig(text, GenerationConfig(sid = 0, speed = 1.12f, silenceScale = 0.04f))
+        val audio = engine.generateWithConfig(text, GenerationConfig(sid = 0, speed = 1.16f, silenceScale = 0.025f))
         // Trim only long trailing near-silence while preserving a short natural speech tail.
         val lastAudible = audio.samples.indexOfLast { kotlin.math.abs(it) > 0.004f }
         val trimmedEnd = if (lastAudible >= 0) minOf(audio.samples.size, lastAudible + audio.sampleRate / 10) else audio.samples.size
@@ -486,8 +486,8 @@ fun OfflineLanguageTools(
         var speechSamples = 0
         var speechSeen = false
         var noiseFloor = 0.0022f
-        val endSilenceSamples = (SAMPLE_RATE * 0.36f).toInt()
-        val maxPhraseSamples = SAMPLE_RATE * 5
+        val endSilenceSamples = (SAMPLE_RATE * 0.26f).toInt()
+        val maxPhraseSamples = SAMPLE_RATE * 4
 
         try {
             while (offlineDub) {

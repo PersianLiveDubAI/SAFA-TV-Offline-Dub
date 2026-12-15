@@ -48,20 +48,22 @@ class GeminiLiveDubbing(
     private val closed = AtomicBoolean(false)
     @Volatile private var outputVolume = initialOutputVolume.coerceIn(0f, 1f)
     @Volatile private var activeTrack: AudioTrack? = null
+    @Volatile private var activeRate = -1
+    @Volatile private var activeChannels = -1
     private val collector = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
-        ArrayBlockingQueue(48), { r -> Thread(r, "Safa-Gemini-PCM").apply { isDaemon = true } },
+        ArrayBlockingQueue(32), { r -> Thread(r, "Safa-Gemini-PCM").apply { isDaemon = true } },
         ThreadPoolExecutor.DiscardOldestPolicy())
     private val jobs = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
-        ArrayBlockingQueue(2), { r -> Thread(r, "Safa-Gemini-Pipeline").apply { isDaemon = true } },
+        ArrayBlockingQueue(3), { r -> Thread(r, "Safa-Gemini-Pipeline").apply { isDaemon = true } },
         ThreadPoolExecutor.DiscardOldestPolicy())
     private val playback = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
         ArrayBlockingQueue(8), { r -> Thread(r, "Safa-Gemini-TTS-Playback").apply { isDaemon = true } },
         ThreadPoolExecutor.DiscardOldestPolicy())
-    private val pending = ArrayList<Short>(INPUT_RATE * 5)
+    private val pending = ArrayList<Short>(INPUT_RATE * 4)
     private var quietSamples = 0
     private var speechSamples = 0
     private var wasSpeaking = false
-    private var preRoll = ShortArray(INPUT_RATE / 5)
+    private var preRoll = ShortArray(INPUT_RATE / 4)
     private var preCount = 0
     private var preWrite = 0
 
@@ -96,7 +98,7 @@ class GeminiLiveDubbing(
         var energy = 0.0
         for (s in samples) { val v = s.toDouble() / 32768.0; energy += v * v }
         val rms = sqrt(energy / samples.size).toFloat()
-        val voiced = rms > 0.0048f
+        val voiced = rms > 0.0038f
         if (!wasSpeaking && !voiced) {
             for (s in samples) { preRoll[preWrite] = s; preWrite = (preWrite + 1) % preRoll.size; if (preCount < preRoll.size) preCount++ }
             return
@@ -107,18 +109,18 @@ class GeminiLiveDubbing(
             repeat(preCount) { pending.add(preRoll[(start + it) % preRoll.size]) }
             preCount = 0
         }
-        pending.addAll(samples.toList())
+        for (sample in samples) pending.add(sample)
         if (voiced) { speechSamples += samples.size; quietSamples = 0 } else quietSamples += samples.size
-        val maxReached = pending.size >= INPUT_RATE * 4
-        val silenceReached = speechSamples >= INPUT_RATE / 2 && quietSamples >= INPUT_RATE * 32 / 100
+        val maxReached = pending.size >= INPUT_RATE * 7 / 2
+        val silenceReached = speechSamples >= INPUT_RATE * 35 / 100 && quietSamples >= INPUT_RATE * 22 / 100
         if (maxReached || silenceReached) flushPhrase()
     }
 
     @Synchronized private fun flushPhrase() {
-        if (pending.size < INPUT_RATE / 2 || speechSamples < INPUT_RATE / 4) {
+        if (pending.size < INPUT_RATE * 35 / 100 || speechSamples < INPUT_RATE / 5) {
             pending.clear(); speechSamples = 0; quietSamples = 0; wasSpeaking = false; return
         }
-        val trim = if (quietSamples > 0) minOf(quietSamples, pending.size / 3) else 0
+        val trim = if (quietSamples > 0) minOf(quietSamples, pending.size / 4) else 0
         val phrase = ShortArray(pending.size - trim) { pending[it] }
         pending.clear(); speechSamples = 0; quietSamples = 0; wasSpeaking = false
         runCatching { jobs.execute { processPhrase(phrase) } }
@@ -181,7 +183,7 @@ class GeminiLiveDubbing(
             .put("mimeType", "audio/wav")
             .put("data", Base64.encodeToString(toWav(samples, INPUT_RATE), Base64.NO_WRAP)))
         val prompt = JSONObject().put("text",
-            "Listen to the supplied audio. First transcribe the spoken dialogue verbatim in its original language, preserving names and meaning. Then translate that transcript into natural spoken Persian (Farsi). Do not summarize or omit words. Return only a JSON object with exactly these string fields: source_text and persian_translation.")
+            "Listen carefully to this short speech segment. Transcribe the spoken words in the original language accurately, preserving names and meaning. Then translate the transcript into concise, fluent, natural spoken Persian (Farsi), not formal or word-for-word Persian. Do not summarize or omit meaning. Return only a JSON object with exactly two string fields: source_text and persian_translation.")
         val result = generate(TEXT_MODEL, JSONArray().put(prompt).put(audioPart), jsonResponse = true)
         val raw = responseText(result)
         val jsonText = raw.substringAfter("{", "").let { body ->
@@ -271,24 +273,37 @@ class GeminiLiveDubbing(
             }
             if (dataOffset < 0 || bits != 16 || channels !in 1..2 || rate !in 8000..48000) throw IOException("قالب WAV خروجی Gemini پشتیبانی نمی‌شود.")
             val channelMask = if (channels == 1) AudioFormat.CHANNEL_OUT_MONO else AudioFormat.CHANNEL_OUT_STEREO
-            val min = AudioTrack.getMinBufferSize(rate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(channelMask).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                .setBufferSizeInBytes(maxOf(min, rate * channels * 2 / 2))
-                .setTransferMode(AudioTrack.MODE_STREAM).build()
+            val track = synchronized(this) {
+                val current = activeTrack
+                if (current != null && current.state == AudioTrack.STATE_INITIALIZED && activeRate == rate && activeChannels == channels) {
+                    current
+                } else {
+                    if (current != null) { runCatching { current.pause() }; runCatching { current.flush() }; runCatching { current.release() } }
+                    val min = AudioTrack.getMinBufferSize(rate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
+                    AudioTrack.Builder()
+                        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                        .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(channelMask).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+                        .setBufferSizeInBytes(maxOf(min, rate * channels))
+                        .setTransferMode(AudioTrack.MODE_STREAM).build().also {
+                            activeTrack = it; activeRate = rate; activeChannels = channels
+                        }
+                }
+            }
             try {
-                activeTrack = track
-                track.setVolume(outputVolume); track.play()
+                track.setVolume(outputVolume)
+                track.play()
                 var offset = dataOffset
                 val end = dataOffset + dataLength
                 while (!closed.get() && offset < end) {
                     val n = track.write(wav, offset, end - offset, AudioTrack.WRITE_BLOCKING)
-                    if (n <= 0) break
+                    if (n <= 0) throw IOException("نوشتن صدای فارسی در AudioTrack ناموفق بود.")
                     offset += n
                 }
-                while (!closed.get() && track.playbackHeadPosition.toLong() * channels * 2 < dataLength) Thread.sleep(40)
-            } finally { activeTrack = null; runCatching { track.pause() }; runCatching { track.flush() }; track.release() }
+                while (!closed.get() && track.playbackHeadPosition.toLong() * channels * 2 < dataLength) Thread.sleep(25)
+            } finally {
+                runCatching { track.pause() }
+                runCatching { track.flush() }
+            }
         } catch (e: Exception) { if (!closed.get()) onStatus("خطای پخش صدای فارسی: ${e.localizedMessage ?: "AudioTrack"}") }
     }
 
@@ -298,6 +313,7 @@ class GeminiLiveDubbing(
     fun close() {
         if (!closed.compareAndSet(false, true)) return
         collector.shutdownNow(); jobs.shutdownNow(); playback.shutdownNow()
+        synchronized(this) { activeTrack?.let { runCatching { it.pause() }; runCatching { it.flush() }; runCatching { it.release() } }; activeTrack = null; activeRate = -1; activeChannels = -1 }
         Thread { runCatching { client.dispatcher.cancelAll() }; runCatching { client.connectionPool.evictAll() }; runCatching { client.dispatcher.executorService.shutdown() } }
             .apply { name = "Safa-Gemini-Cleanup"; isDaemon = true; start() }
     }

@@ -13,34 +13,56 @@ import kotlin.math.max
 object PlayerAudioTap {
     private data class PcmChunk(
         val bytes: ByteArray,
+        val length: Int,
         val sampleRate: Int,
         val channels: Int
     )
 
     private val listeners = CopyOnWriteArrayList<(ShortArray) -> Unit>()
-    private val queue = ArrayBlockingQueue<PcmChunk>(8)
+    private val queue = ArrayBlockingQueue<PcmChunk>(16)
+    // Reuse PCM buffers so the player's render thread does not allocate a new array per block.
+    private val bufferPool = ArrayBlockingQueue<ByteArray>(24)
     @Volatile private var workerStarted = false
 
     fun addListener(listener: (ShortArray) -> Unit) { listeners.add(listener) }
     fun removeListener(listener: (ShortArray) -> Unit) {
         listeners.remove(listener)
-        if (listeners.isEmpty()) queue.clear()
+        if (listeners.isEmpty()) {
+            while (true) recycle(queue.poll() ?: break)
+        }
     }
     internal fun hasListeners(): Boolean = listeners.isNotEmpty()
 
+    private fun acquireBuffer(required: Int): ByteArray {
+        var selected: ByteArray? = null
+        var remaining = bufferPool.size
+        while (remaining-- > 0) {
+            val candidate = bufferPool.poll() ?: break
+            if (selected == null && candidate.size >= required) selected = candidate
+            else bufferPool.offer(candidate)
+        }
+        return selected ?: ByteArray(required)
+    }
+
+    private fun recycle(chunk: PcmChunk?) {
+        if (chunk != null && chunk.bytes.size <= 256 * 1024) bufferPool.offer(chunk.bytes)
+    }
+
     /**
      * Copies only the current PCM block on the render thread. Downmixing and resampling
-     * are deferred to a bounded worker queue; stale blocks are dropped under CPU pressure.
+     * are deferred to a bounded worker queue; stale observation blocks are dropped under load.
+     * The original PCM is passed through unchanged by PlayerPcmTapProcessor below.
      */
     internal fun enqueuePcm(buffer: ByteBuffer, sampleRate: Int, channels: Int) {
         if (listeners.isEmpty() || !buffer.hasRemaining() || sampleRate <= 0 || channels <= 0) return
         val source = buffer.duplicate()
-        val bytes = ByteArray(source.remaining())
-        source.get(bytes)
-        val chunk = PcmChunk(bytes, sampleRate, channels)
+        val length = source.remaining()
+        val bytes = acquireBuffer(length)
+        source.get(bytes, 0, length)
+        val chunk = PcmChunk(bytes, length, sampleRate, channels)
         if (!queue.offer(chunk)) {
-            queue.poll()
-            queue.offer(chunk)
+            recycle(queue.poll())
+            if (!queue.offer(chunk)) recycle(chunk)
         }
         startWorker()
     }
@@ -52,16 +74,16 @@ object PlayerAudioTap {
             var lastRate = -1
             var position = 0.0
             while (true) {
+                val chunk = try { queue.take() } catch (_: InterruptedException) { continue }
                 try {
-                    val chunk = queue.take()
                     if (listeners.isEmpty()) continue
                     if (chunk.sampleRate != lastRate) {
                         lastRate = chunk.sampleRate
                         position = 0.0
                     }
-                    val input = ByteBuffer.wrap(chunk.bytes).order(ByteOrder.LITTLE_ENDIAN)
+                    val input = ByteBuffer.wrap(chunk.bytes, 0, chunk.length).order(ByteOrder.LITTLE_ENDIAN)
                     val channels = max(1, chunk.channels)
-                    val frames = input.remaining() / (2 * channels)
+                    val frames = chunk.length / (2 * channels)
                     if (frames <= 0) continue
                     val ratio = chunk.sampleRate.toDouble() / 16000.0
                     val mono = ShortArray((frames / ratio + 2).toInt().coerceAtLeast(1))
@@ -78,10 +100,10 @@ object PlayerAudioTap {
                         val samples = if (out == mono.size) mono else mono.copyOf(out)
                         listeners.forEach { callback -> runCatching { callback(samples) } }
                     }
-                } catch (_: InterruptedException) {
-                    // This singleton worker is process-scoped; continue if interrupted.
                 } catch (_: Exception) {
                     // A malformed block must never terminate audio capture.
+                } finally {
+                    recycle(chunk)
                 }
             }
         }, "Safa-PCM-Tap").apply { isDaemon = true; start() }
