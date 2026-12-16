@@ -10,8 +10,8 @@ android {
         applicationId = "com.safatv.offlinedub"
         minSdk = 24
         targetSdk = 35
-        versionCode = 51
-        versionName = "0.8.27"
+        versionCode = 53
+        versionName = "0.8.29"
     }
     buildFeatures { compose = true }
     compileOptions {
