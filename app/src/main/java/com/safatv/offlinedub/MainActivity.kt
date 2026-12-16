@@ -192,7 +192,6 @@ private fun SafaTvMainApp() {
         }
     }
     var qualityMenuExpanded by remember { mutableStateOf(false) }
-    var safaMenuExpanded by remember { mutableStateOf(false) }
     var currentQuality by remember { mutableStateOf("خودکار") }
     fun setChannelQuality(quality: String) {
         currentQuality = quality
@@ -553,42 +552,13 @@ private fun SafaTvMainApp() {
                                     IconButton(onClick={full=true}, modifier=Modifier.align(Alignment.TopEnd).padding(3.dp)) {
                                         Icon(Icons.Default.Fullscreen, "بزرگ‌نمایی", tint=Gold)
                                     }
-                                    Row(
-                                        Modifier.align(Alignment.BottomEnd).fillMaxWidth()
-                                            .padding(6.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(Color(0xDD06404E))
-                                            .border(1.dp, Color(0xFF72E9E8).copy(alpha = .85f), RoundedCornerShape(10.dp))
-                                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                                    ) {
-                                    Box {
-                                        TextButton(onClick = { safaMenuExpanded = true },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
-                                            Text("SAFA TV  ▾", color = Gold, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
-                                        }
-                                        DropdownMenu(expanded = safaMenuExpanded, onDismissRequest = { safaMenuExpanded = false }) {
-                                            DropdownMenuItem(text = { Text("کیفیت فعلی: $currentQuality") },
-                                                onClick = { safaMenuExpanded = false })
-                                            listOf("خودکار", "1080p", "720p", "360p").forEach { q ->
-                                                DropdownMenuItem(text = { Text(q) },
-                                                    onClick = { setChannelQuality(q); safaMenuExpanded = false })
-                                            }
-                                            DropdownMenuItem(
-                                                text = { Text(if (showSubtitles) "خاموش کردن زیرنویس" else "روشن کردن زیرنویس") },
-                                                onClick = { showSubtitles = !showSubtitles; safaMenuExpanded = false }
-                                            )
-                                        }
-                                    }
-                                }
                             }
                         }
                         }
                     }
                 }
-                ToolsPanel(offlineDub, {offlineDub=it; if (it) geminiEnabled=false},
-                    modifier=if (tab) Modifier else Modifier.size(0.dp),
+                if (tab) ToolsPanel(offlineDub, {offlineDub=it; if (it) geminiEnabled=false},
+                    modifier=Modifier.fillMaxSize(),
                     onBack={tab=false}, onPickFile={filePicker.launch(arrayOf("*/*"))},
                     onPickFolder={folderPicker.launch(null)}, url=url, onUrlChange={url=it},
                     onImportUrl={importM3uFromUrl()}, loading=loading,
