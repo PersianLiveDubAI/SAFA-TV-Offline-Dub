@@ -144,7 +144,7 @@ private fun SafaTvMainApp() {
         // Balanced live-TV buffering: avoid the very long startup delay while retaining
         // enough reserve to absorb short bandwidth drops.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(30_000, 120_000, 5_000, 15_000)
+            .setBufferDurationsMs(45_000, 120_000, 8_000, 20_000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -160,7 +160,7 @@ private fun SafaTvMainApp() {
                 enableAudioOutputPlaybackParams: Boolean
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(false)
+                    .setEnableFloatOutput(true)
                     .setAudioProcessors(arrayOf(pcmTapProcessor))
                     .build()
             }

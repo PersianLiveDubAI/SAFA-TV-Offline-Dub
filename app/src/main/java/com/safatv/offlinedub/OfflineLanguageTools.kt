@@ -70,7 +70,7 @@ import javax.crypto.spec.GCMParameterSpec
 private val OfflineGold = androidx.compose.ui.graphics.Color(0xFFFFD76A)
 private val OfflineSoft = androidx.compose.ui.graphics.Color(0xFFFFF4D6)
 private const val SAMPLE_RATE = 16000
-private const val WHISPER_DIR = "safa-whisper-tiny-multilingual"
+private const val WHISPER_DIR = "safa-whisper-base-multilingual"
 private const val PERSIAN_TTS_DIR = "vits-piper-fa_IR-gyro-medium"
 
 private data class SpeechLanguage(val title: String, val translateCode: String, val whisperCode: String)
@@ -118,7 +118,7 @@ fun OfflineLanguageTools(
         { samples -> liveSessionRef.get()?.sendAudio(samples) }
     }
     var status by remember { mutableStateOf("ابتدا مدل تشخیص و صدای فارسی را دانلود کنید.") }
-    var speechStatus by remember { mutableStateOf("مدل Whisper Tiny چندزبانه هنوز نصب نشده است.") }
+    var speechStatus by remember { mutableStateOf("مدل Whisper Base چندزبانه هنوز نصب نشده است.") }
     var voiceStatus by remember { mutableStateOf("صدای فارسی Piper هنوز نصب نشده است.") }
     var downloadingSpeech by remember { mutableStateOf(false) }
     var downloadingVoice by remember { mutableStateOf(false) }
@@ -257,9 +257,9 @@ fun OfflineLanguageTools(
             onGeminiStateChange(true, false, geminiKeyStatus)
         }
         val w = whisperFilesDir()
-        if (File(w, "tiny-encoder.int8.onnx").length() > 10_000_000 && File(w, "tiny-decoder.int8.onnx").length() > 80_000_000 && File(w, "tiny-tokens.txt").length() > 700_000) {
+        if (File(w, "base-encoder.int8.onnx").length() > 10_000_000 && File(w, "base-decoder.int8.onnx").length() > 80_000_000 && File(w, "base-tokens.txt").length() > 700_000) {
             modelReady = true
-            speechStatus = "مدل Whisper Tiny نصب است؛ تشخیص محلی و بدون اینترنت انجام می‌شود."
+            speechStatus = "مدل Whisper Base نصب است؛ تشخیص محلی و بدون اینترنت انجام می‌شود."
         } else { w.deleteRecursively() }
         val v = voiceFilesDir()
         if (File(v, "fa_IR-gyro-medium.onnx").length() > 1_000_000 && File(v, "tokens.txt").length() > 100 && File(v, "espeak-ng-data").isDirectory && File(v, "espeak-ng-data").list()?.isNotEmpty() == true) {
@@ -295,7 +295,7 @@ fun OfflineLanguageTools(
     suspend fun loadEngines(language: SpeechLanguage) = withContext(Dispatchers.Default) {
         val w = whisperFilesDir()
         val v = voiceFilesDir()
-        require(File(w, "tiny-encoder.int8.onnx").isFile && File(w, "tiny-decoder.int8.onnx").isFile && File(w, "tiny-tokens.txt").isFile) {
+        require(File(w, "base-encoder.int8.onnx").isFile && File(w, "base-decoder.int8.onnx").isFile && File(w, "base-tokens.txt").isFile) {
             "فایل‌های Whisper ناقص هستند؛ ابتدا مدل تشخیص را دوباره نصب کنید."
         }
         require(File(v, "fa_IR-gyro-medium.onnx").isFile && File(v, "tokens.txt").isFile && File(v, "espeak-ng-data").isDirectory) {
@@ -306,12 +306,12 @@ fun OfflineLanguageTools(
                 featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
                 modelConfig = OfflineModelConfig(
                     whisper = OfflineWhisperModelConfig(
-                        encoder = File(w, "tiny-encoder.int8.onnx").absolutePath,
-                        decoder = File(w, "tiny-decoder.int8.onnx").absolutePath,
+                        encoder = File(w, "base-encoder.int8.onnx").absolutePath,
+                        decoder = File(w, "base-decoder.int8.onnx").absolutePath,
                         language = language.whisperCode,
                         task = "transcribe"
                     ),
-                    tokens = File(w, "tiny-tokens.txt").absolutePath,
+                    tokens = File(w, "base-tokens.txt").absolutePath,
                     numThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4),
                     provider = "cpu",
                     modelType = "whisper"
@@ -341,7 +341,7 @@ fun OfflineLanguageTools(
 
     suspend fun speakPersian(text: String) = withContext(Dispatchers.Default) {
         val engine = tts ?: throw IllegalStateException("مدل صدای فارسی بارگذاری نشده است")
-        val audio = engine.generateWithConfig(text, GenerationConfig(sid = 0, speed = 1.0f, silenceScale = 0.65f))
+        val audio = engine.generateWithConfig(text, GenerationConfig(sid = 0, speed = 1.04f, silenceScale = 0.55f))
         // Trim only long trailing near-silence while preserving a short natural speech tail.
         val lastAudible = audio.samples.indexOfLast { kotlin.math.abs(it) > 0.004f }
         val trimmedEnd = if (lastAudible >= 0) minOf(audio.samples.size, lastAudible + audio.sampleRate / 10) else audio.samples.size
@@ -355,7 +355,7 @@ fun OfflineLanguageTools(
         val track = AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             .setAudioFormat(format)
-            .setBufferSizeInBytes(maxOf(minBuffer, audio.sampleRate * 4 / 5))
+            .setBufferSizeInBytes(maxOf(minBuffer, audio.sampleRate * 3 / 2))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         try {
@@ -445,15 +445,15 @@ fun OfflineLanguageTools(
         val (newRecognizer, newTts) = loadEngines(language)
         recognizer = newRecognizer
         tts = newTts
-        speechStatus = "Whisper Tiny آفلاین فعال است (${language.title})؛ ورودی از صدای خود پخش‌کننده است."
+        speechStatus = "Whisper Base آفلاین فعال است (${language.title})؛ ورودی از صدای خود پخش‌کننده است."
         voiceStatus = "Piper/Gyro فارسی فعال است."
         listening = true
         status = "شنود صدای داخلی ExoPlayer فعال است؛ ضبط در زمان پردازش متوقف نمی‌شود."
 
-        val audioChunks = Channel<ShortArray>(capacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val audioChunks = Channel<ShortArray>(capacity = 48, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         // Keep only a short backlog. A long FIFO made the dub play tens of seconds late
         // on slower phones; dropping the oldest stale phrase keeps output near live playback.
-        val phraseQueue = Channel<FloatArray>(capacity = 2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val phraseQueue = Channel<FloatArray>(capacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val tapListener: (ShortArray) -> Unit = { samples ->
             // Never block ExoPlayer's audio thread. If the CPU falls behind, drop this chunk.
             audioChunks.trySend(samples)
@@ -501,8 +501,8 @@ fun OfflineLanguageTools(
         var speechSamples = 0
         var speechSeen = false
         var noiseFloor = 0.0022f
-        val endSilenceSamples = (SAMPLE_RATE * 0.28f).toInt()
-        val maxPhraseSamples = (SAMPLE_RATE * 6.0f).toInt()
+        val endSilenceSamples = (SAMPLE_RATE * 0.38f).toInt()
+        val maxPhraseSamples = (SAMPLE_RATE * 7.0f).toInt()
 
         try {
             while (offlineDub) {
@@ -582,29 +582,29 @@ fun OfflineLanguageTools(
 
 
     suspend fun downloadWhisper() = withContext(Dispatchers.IO) {
-        val archive = File(context.cacheDir, "sherpa-onnx-whisper-tiny.tar.bz2")
+        val archive = File(context.cacheDir, "sherpa-onnx-whisper-base.tar.bz2")
         val staging = File(context.filesDir, "$WHISPER_DIR-staging")
         val destination = whisperFilesDir()
         staging.deleteRecursively(); staging.mkdirs()
         downloadFile(
-            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.tar.bz2",
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2",
             archive
         ) { done, total -> speechProgress = if (total > 0) (0.82f * done.toFloat() / total).coerceIn(0f, 0.82f) else 0f }
         speechProgress = 0.86f
-        speechStatus = "دانلود کامل شد؛ در حال استخراج فایل‌های Whisper Tiny…"
-        extractTarBz2(archive, staging) { name, bytes -> speechStatus = "در حال استخراج Whisper Tiny: $name (${bytes / (1024 * 1024)} مگابایت)" }
+        speechStatus = "دانلود کامل شد؛ در حال استخراج فایل‌های Whisper Base…"
+        extractTarBz2(archive, staging) { name, bytes -> speechStatus = "در حال استخراج Whisper Base: $name (${bytes / (1024 * 1024)} مگابایت)" }
         speechProgress = 0.92f
-        val encoder = staging.walkTopDown().firstOrNull { it.name == "tiny-encoder.int8.onnx" }
+        val encoder = staging.walkTopDown().firstOrNull { it.name == "base-encoder.int8.onnx" }
             ?: error("فایل encoder در بسته Whisper پیدا نشد")
         val modelDir = encoder.parentFile ?: error("پوشه مدل Whisper نامعتبر است")
-        require(File(modelDir, "tiny-encoder.int8.onnx").length() > 10_000_000 &&
-            File(modelDir, "tiny-decoder.int8.onnx").length() > 80_000_000 &&
-            File(modelDir, "tiny-tokens.txt").length() > 700_000) { "بسته Whisper ناقص است؛ دوباره دانلود کنید." }
+        require(File(modelDir, "base-encoder.int8.onnx").length() > 10_000_000 &&
+            File(modelDir, "base-decoder.int8.onnx").length() > 80_000_000 &&
+            File(modelDir, "base-tokens.txt").length() > 700_000) { "بسته Whisper ناقص است؛ دوباره دانلود کنید." }
         speechProgress = 0.96f
-        speechStatus = "فایل‌های Whisper Tiny معتبرند؛ در حال نصب نهایی مدل…"
+        speechStatus = "فایل‌های Whisper Base معتبرند؛ در حال نصب نهایی مدل…"
         val installStage = File(context.filesDir, "$WHISPER_DIR-installing")
         installStage.deleteRecursively(); installStage.mkdirs()
-        listOf("tiny-encoder.int8.onnx", "tiny-decoder.int8.onnx", "tiny-tokens.txt").forEach { name ->
+        listOf("base-encoder.int8.onnx", "base-decoder.int8.onnx", "base-tokens.txt").forEach { name ->
             File(modelDir, name).copyTo(File(installStage, name), overwrite = true)
         }
         installDirectoryAtomically(installStage, destination)
@@ -754,13 +754,13 @@ fun OfflineLanguageTools(
             }
         }
         HorizontalDivider(color = OfflineGold.copy(alpha = .5f))
-        Text("۱) دانلود موتور تشخیص چندزبانه Whisper Tiny", color = OfflineGold, fontSize = 14.sp)
-        Text("مدل Whisper Tiny چندزبانه برای فارسی، انگلیسی، ترکی، عربی، فرانسوی، آلمانی، اسپانیایی، روسی و عبری؛ سبک‌تر و سریع‌تر از Base است و روی گوشی‌های ضعیف فشار پردازشی کمتری دارد؛ در عوض ممکن است دقت آن کمی پایین‌تر باشد.", color = OfflineSoft, fontSize = 14.sp)
+        Text("۱) دانلود موتور تشخیص چندزبانه Whisper Base", color = OfflineGold, fontSize = 14.sp)
+        Text("مدل Whisper Base چندزبانه برای فارسی، انگلیسی، ترکی، عربی، فرانسوی، آلمانی، اسپانیایی، روسی و عبری؛ دقت تشخیص بالاتری از Tiny دارد، اما به حافظه و توان پردازشی بیشتری نیاز دارد و روی گوشی‌های ضعیف ممکن است کندتر باشد.", color = OfflineSoft, fontSize = 14.sp)
         Button(enabled = !downloadingSpeech && !modelReady, onClick = {
             scope.launch {
                 downloadingSpeech = true; speechProgress = 0f
-                speechStatus = "در حال دریافت بسته رسمی Whisper Tiny؛ لطفاً برنامه را نبندید…"
-                try { downloadWhisper(); modelReady = true; speechProgress = 1f; speechStatus = "✓ مدل Whisper Tiny نصب شد و آفلاین آماده است." }
+                speechStatus = "در حال دریافت بسته رسمی Whisper Base؛ لطفاً برنامه را نبندید…"
+                try { downloadWhisper(); modelReady = true; speechProgress = 1f; speechStatus = "✓ مدل Whisper Base نصب شد و آفلاین آماده است." }
                 catch (e: Exception) { speechStatus = "دانلود Whisper ناموفق بود: ${e.localizedMessage ?: "خطا"}" }
                 finally { downloadingSpeech = false }
             }
