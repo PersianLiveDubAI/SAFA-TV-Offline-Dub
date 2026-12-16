@@ -71,14 +71,14 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 // Crystal-violet velvet with metallic gold typography and highlights.
-private val Navy = Color(0xFF100821)
-private val Blue = Color(0xFF241044)
-private val Glass = Color(0xCC55318A)
-private val Gold = Color(0xFFFFD76A)
-private val Pale = Color(0xFFFFF4D6)
-private val Muted = Color(0xFFD0BCEB)
-private val Crystal = Color(0xFF8D62D8)
-private val DeepViolet = Color(0xFF190D32)
+private val Navy = Color(0xFF062C38)
+private val Blue = Color(0xFF07566A)
+private val Glass = Color(0xCC087D91)
+private val Gold = Color(0xFF72E9E8)
+private val Pale = Color(0xFFE9FFFF)
+private val Muted = Color(0xFFB7DDE1)
+private val Crystal = Color(0xFF22B9C4)
+private val DeepViolet = Color(0xFF063744)
 
 private data class SavedPlaylist(val name: String, val address: String)
 
@@ -97,10 +97,10 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun SafaTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = darkColorScheme(primary = Gold, secondary = Crystal,
-        tertiary = Color(0xFFB98BFF), background = Navy, surface = Blue,
-        surfaceVariant = Color(0xFF38205E), onPrimary = DeepViolet,
+        tertiary = Color(0xFF55D8DC), background = Navy, surface = Blue,
+        surfaceVariant = Color(0xFF126477), onPrimary = DeepViolet,
         onBackground = Pale, onSurface = Pale, onSurfaceVariant = Muted,
-        outline = Color(0xFF9A78C7)), content = content)
+        outline = Color(0xFF55C9D0)), content = content)
 }
 
 @Composable
@@ -121,7 +121,7 @@ private fun SafaTvApp() {
 private fun ActivationScreen(onActivated: () -> Unit) {
     var password by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF633AA0), Color(0xFF29134C), Navy))).padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF1596A8), Color(0xFF08677A), Navy))).padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Text("فعال‌سازی صفا تی‌وی", color = Gold, fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
         Text("برای ورود، رمز فعال‌سازی را وارد کنید.", color = Pale, fontSize = 14.sp)
@@ -350,16 +350,8 @@ private fun SafaTvMainApp() {
     }
 
     CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl) {
-        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF160A2B), Color(0xFF462078), Color(0xFF8A5BCB), Color(0xFF321653), Color(0xFF100821))))
-            .drawBehind {
-                val goldPath = Path().apply {
-                    moveTo(size.width * .04f, size.height * .18f)
-                    cubicTo(size.width * .25f, size.height * .02f, size.width * .36f, size.height * .34f, size.width * .55f, size.height * .16f)
-                    moveTo(size.width * .42f, size.height * .98f)
-                    cubicTo(size.width * .58f, size.height * .76f, size.width * .76f, size.height * 1.08f, size.width * .96f, size.height * .82f)
-                }
-                drawPath(goldPath, Gold.copy(alpha=.55f), style=Stroke(width=2.dp.toPx()))
-            }.padding(if (full) 0.dp else 6.dp)) {
+        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF063744), Color(0xFF08758A), Color(0xFF0A5267), Color(0xFF052D3A))))
+            .padding(if (full) 0.dp else 6.dp)) {
             Column(Modifier.fillMaxSize()) {
                 if (!tab) {
                     if (full) {
@@ -417,8 +409,8 @@ private fun SafaTvMainApp() {
                     } else {
                         CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
                         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-                            Column(Modifier.weight(0.18f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
-                                .background(Brush.linearGradient(listOf(Color(0xFFD5B8FF), Color(0xFF6A3E9D), Color(0xFF1B0C35)))).border(1.5.dp, Gold.copy(alpha=.85f), RoundedCornerShape(18.dp)).padding(5.dp)) {
+                            Column(Modifier.weight(0.23f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
+                                .background(Brush.linearGradient(listOf(Color(0xCC1596A8), Color(0xDD08677A), Color(0xEE063B4B)))).border(1.5.dp, Color(0xFF72E9E8), RoundedCornerShape(18.dp)).padding(5.dp)) {
                                 // Branding and status indicators live above the channel list, never above the video.
                                 Column(Modifier.fillMaxWidth().padding(bottom = 3.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -432,9 +424,9 @@ private fun SafaTvMainApp() {
                                         )
                                         Text("SAFA TV", color = Gold, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
                                         FilledTonalButton(onClick = { tab = true },
-                                            contentPadding = PaddingValues(horizontal = 5.dp, vertical = 1.dp)) {
-                                            Icon(Icons.Default.Settings, null, modifier = Modifier.size(14.dp))
-                                            Text("ابزار", fontSize = 10.sp)
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                                            Icon(Icons.Default.Menu, null, modifier = Modifier.size(16.dp))
+                                            Text("ابزارها", fontSize = 11.sp)
                                         }
                                     }
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -496,10 +488,27 @@ private fun SafaTvMainApp() {
                                 }
                                 Text(status, color=Muted, fontSize=13.sp, maxLines=2)
                             }
-                            Column(Modifier.weight(0.82f).fillMaxHeight(), verticalArrangement=Arrangement.spacedBy(0.dp)) {
+                            Column(Modifier.weight(0.77f).fillMaxHeight(), verticalArrangement=Arrangement.spacedBy(0.dp)) {
                                 Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                    .border(1.dp, Gold.copy(alpha=.65f), RoundedCornerShape(10.dp)).background(Color.Black)) {
-                                    PlayerSurface(player, Modifier.fillMaxSize())
+                                    .border(1.5.dp, Color(0xFF72E9E8), RoundedCornerShape(10.dp)).background(Color.Black)) {
+                                    if (selected < 0) {
+                                        Image(
+                                            painter = painterResource(id = R.drawable.safa_welcome),
+                                            contentDescription = "SAFA TV welcome landscape",
+                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Column(
+                                            modifier = Modifier.align(Alignment.Center).padding(12.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text("SAFA TV", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+                                            Text("WATCH  •  DUB  •  ENJOY", color = Color(0xFFFFD76A), fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                            Text("برای پخش، یک کانال را از فهرست سمت چپ انتخاب کنید", color = Color.White, fontSize = 13.sp)
+                                        }
+                                    } else {
+                                        PlayerSurface(player, Modifier.fillMaxSize())
+                                    }
                                     Box(Modifier.fillMaxSize().pointerInput(player) {
                                         detectVerticalDragGestures { change, dragAmount ->
                                             val rightSide = change.position.x >= size.width / 2f
@@ -540,8 +549,8 @@ private fun SafaTvMainApp() {
                                         Modifier.align(Alignment.BottomEnd).fillMaxWidth()
                                             .padding(6.dp)
                                             .clip(RoundedCornerShape(10.dp))
-                                            .background(Color(0xEE100821))
-                                            .border(1.dp, Gold.copy(alpha = .85f), RoundedCornerShape(10.dp))
+                                            .background(Color(0xDD06404E))
+                                            .border(1.dp, Color(0xFF72E9E8).copy(alpha = .85f), RoundedCornerShape(10.dp))
                                             .padding(horizontal = 7.dp, vertical = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(7.dp)
@@ -663,8 +672,8 @@ private fun VideoQualityControl(
     onGeminiTranscript:(String, String)->Unit = { _, _ -> }
 ) {
     var newCategory by remember { mutableStateOf("") }
-    Column(modifier.fillMaxSize().shadow(18.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Color(0xEEDCCBFF), Color(0xDD65419C), Color(0xEE1A0B32))))
-        .border(1.5.dp, Color(0xFFFFD76A).copy(alpha=.9f), RoundedCornerShape(20.dp)).padding(12.dp)) {
+    Column(modifier.fillMaxSize().shadow(18.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(Color(0xEE1596A8), Color(0xDD08677A), Color(0xEE063B4B))))
+        .border(1.5.dp, Color(0xFF72E9E8).copy(alpha=.9f), RoundedCornerShape(20.dp)).padding(12.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically) {
             Text("ابزارها و تنظیمات", color=Gold, fontSize=19.sp, fontWeight=FontWeight.Bold, modifier=Modifier.weight(1f))
             OutlinedButton(onClick=onBack) { Icon(Icons.Default.ArrowBack, null); Text("بازگشت") }
