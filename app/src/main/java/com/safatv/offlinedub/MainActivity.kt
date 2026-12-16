@@ -160,7 +160,7 @@ private fun SafaTvMainApp() {
                 enableAudioOutputPlaybackParams: Boolean
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(true)
+                    .setEnableFloatOutput(false) // Prefer the widely compatible PCM 16-bit output path; keep source channels/rate unchanged.
                     .setAudioProcessors(arrayOf(pcmTapProcessor))
                     .build()
             }
