@@ -489,7 +489,7 @@ private fun SafaTvMainApp() {
                             }
                             Column(Modifier.weight(0.77f).fillMaxHeight(), verticalArrangement=Arrangement.spacedBy(0.dp)) {
                                 Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                    .border(1.5.dp, Color(0xFF72E9E8), RoundedCornerShape(10.dp)).background(Color.Black)) {
+                                    .background(Color.Black)) {
                                     if (selected < 0) {
                                         Box(
                                             modifier = Modifier
@@ -543,10 +543,42 @@ private fun SafaTvMainApp() {
                                             overflow = TextOverflow.Ellipsis,
                                             textAlign = TextAlign.Center,
                                             modifier = Modifier.align(Alignment.BottomCenter)
-                                                .fillMaxWidth(0.86f).padding(bottom = 42.dp, start = 8.dp, end = 8.dp)
+                                                .fillMaxWidth(0.86f).padding(bottom = 58.dp, start = 8.dp, end = 8.dp)
                                                 .clip(RoundedCornerShape(6.dp))
                                                 .background(Color(0xCC160A2B))
                                                 .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                    // SAFA TV controls are overlaid inside the player at the bottom.
+                                    // Keep the separate tools screen and all of its M3U/dubbing controls intact.
+                                    Row(
+                                        modifier = Modifier.align(Alignment.BottomCenter)
+                                            .fillMaxWidth(0.98f)
+                                            .padding(start = 8.dp, end = 8.dp, bottom = 7.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(Color(0xDD160A2B))
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text("SAFA TV ▼", color = Gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        VideoQualityControl(
+                                            currentQuality = currentQuality,
+                                            expanded = qualityMenuExpanded,
+                                            onExpandedChange = { qualityMenuExpanded = it },
+                                            onSelect = { setChannelQuality(it) }
+                                        )
+                                        FilledTonalButton(
+                                            onClick = { showSubtitles = !showSubtitles },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(if (showSubtitles) "زیرنویس روشن" else "زیرنویس خاموش", fontSize = 10.sp)
+                                        }
+                                        Icon(Icons.Default.VolumeUp, contentDescription = "تنظیم صدا", tint = Gold, modifier = Modifier.size(18.dp))
+                                        Slider(
+                                            value = volume,
+                                            onValueChange = { volume = it; player.volume = it },
+                                            modifier = Modifier.weight(1f).height(24.dp)
                                         )
                                     }
                                     IconButton(onClick={full=true}, modifier=Modifier.align(Alignment.TopEnd).padding(3.dp)) {
