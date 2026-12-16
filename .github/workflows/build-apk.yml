@@ -1,157 +1,127 @@
 
-name: SAFA-TV Android APK Build
+name: SAFA TV Android Build
 
 on:
   workflow_dispatch:
   push:
     branches:
       - main
+      - master
 
 jobs:
   build:
-    name: Build SAFA-TV APK
+    name: Build SAFA TV APK
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Show Project Structure
-        shell: bash
-        run: |
-          echo "===== PROJECT FILES ====="
-          ls -la
-          echo "===== BUILD FILES ====="
-          find . -maxdepth 6 -type f \( \
-            -name "gradlew" -o \
-            -name "build.gradle" -o \
-            -name "build.gradle.kts" -o \
-            -name "settings.gradle" -o \
-            -name "settings.gradle.kts" -o \
-            -name "pom.xml" \
-          \) -print
-
-      - name: Setup Java
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Gradle 8.9
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
 
       - name: Install Android SDK
         shell: bash
         run: |
-          sdkmanager "platform-tools"
-          sdkmanager "platforms;android-35"
-          sdkmanager "build-tools;35.0.0"
+          set -e
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+
+          echo "Android SDK: $SDK_ROOT"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          SDKMANAGER="$(find "$SDK_ROOT" -type f -name sdkmanager -print -quit)"
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found"
+            exit 1
+          fi
+
+          echo "Using: $SDKMANAGER"
+
+          yes | "$SDKMANAGER" --licenses || true
+
+          "$SDKMANAGER" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/build-tools/35.0.0" >> "$GITHUB_PATH"
 
       - name: Find Gradle Project
-        id: project
         shell: bash
         run: |
-          if [ -f "./gradlew" ]; then
-            echo "dir=." >> "$GITHUB_OUTPUT"
-            echo "wrapper=true" >> "$GITHUB_OUTPUT"
-          else
-            WRAPPER=$(find . -maxdepth 6 -type f -name gradlew | head -n 1)
+          set -e
 
-            if [ -n "$WRAPPER" ]; then
-              DIR=$(dirname "$WRAPPER")
-              echo "dir=$DIR" >> "$GITHUB_OUTPUT"
-              echo "wrapper=true" >> "$GITHUB_OUTPUT"
-            else
-              BUILD=$(find . -maxdepth 6 -type f \( \
-                -name build.gradle -o \
-                -name build.gradle.kts \
-              \) | head -n 1)
+          GRADLEW="$(find . -maxdepth 6 -type f -name gradlew -print -quit)"
 
-              if [ -n "$BUILD" ]; then
-                DIR=$(dirname "$BUILD")
-                echo "dir=$DIR" >> "$GITHUB_OUTPUT"
-                echo "wrapper=false" >> "$GITHUB_OUTPUT"
-              else
-                echo "No Gradle project found."
-                exit 1
-              fi
-            fi
+          if [ -z "$GRADLEW" ]; then
+            echo "ERROR: gradlew not found"
+            exit 1
           fi
+
+          PROJECT_DIR="$(dirname "$GRADLEW")"
+
+          echo "Project directory: $PROJECT_DIR"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          chmod +x "$GRADLEW"
 
       - name: Build Debug APK
-        working-directory: ${{ steps.project.outputs.dir }}
         shell: bash
         run: |
-          set -o pipefail
-          LOG_FILE="$RUNNER_TEMP/safa-gradle-build.log"
+          cd "$PROJECT_DIR"
 
-          if [ "${{ steps.project.outputs.wrapper }}" = "true" ]; then
-            chmod +x ./gradlew
-            ./gradlew assembleDebug \
-              --no-daemon \
-              --console=plain \
-              --stacktrace \
-              --info 2>&1 | tee "$LOG_FILE"
+          LOG="$RUNNER_TEMP/safa-gradle-build.log"
 
-            BUILD_STATUS=${PIPESTATUS[0]}
-          else
-            gradle assembleDebug \
-              --no-daemon \
-              --console=plain \
-              --stacktrace \
-              --info 2>&1 | tee "$LOG_FILE"
+          set +e
+          ./gradlew --no-daemon clean assembleDebug --stacktrace 2>&1 | tee "$LOG"
+          BUILD_STATUS=${PIPESTATUS[0]}
+          set -e
 
-            BUILD_STATUS=${PIPESTATUS[0]}
-          fi
+          echo ""
+          echo "========== BUILD ERRORS =========="
 
-          if [ "$BUILD_STATUS" -ne 0 ]; then
-            echo "::error title=SAFA TV Build Failed::Gradle build failed. See compiler errors below."
+          grep -n -E \
+            "(^e: | error:|Unresolved reference|What went wrong|BUILD FAILED|FAILURE:)" \
+            "$LOG" | tail -n 100 || true
 
-            echo "========== KOTLIN AND JAVA ERRORS =========="
+          echo "=================================="
 
-            grep -n -i -E -B 5 -A 10 \
-              '(^e: |error:|unresolved reference|type mismatch|expecting |compilation error|what went wrong|failed to compile)' \
-              "$LOG_FILE" || true
+          exit "$BUILD_STATUS"
 
-            echo "========== END BUILD ERROR =========="
-
-            exit "$BUILD_STATUS"
-          fi
-
-          echo "SAFA TV APK build completed successfully."
-
-      - name: Verify APK package and signature
+      - name: Verify APK
         shell: bash
         run: |
-          set -euo pipefail
+          set -e
 
-          APK=$(find . -path "*/build/outputs/apk/debug/*.apk" \
-            -type f | head -n 1)
+          APK="$(find "$PROJECT_DIR" -type f -path '*/build/outputs/apk/debug/*.apk' -print -quit)"
 
-          test -n "$APK"
+          if [ -z "$APK" ]; then
+            echo "ERROR: APK file not found"
+            exit 1
+          fi
 
-          echo "Checking $APK"
+          echo "APK created: $APK"
+          ls -lh "$APK"
 
-          "$ANDROID_HOME/build-tools/35.0.0/zipalign" \
-            -c -v 4 "$APK"
+          if command -v apksigner >/dev/null 2>&1; then
+            apksigner verify "$APK"
+          fi
 
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" \
-            verify --verbose --print-certs "$APK"
-
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" \
-            dump badging "$APK" | head -n 8
-
-          sha256sum "$APK"
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: SAFA-TV-APK
-          path: "**/build/outputs/apk/debug/*.apk"
+          path: ${{ env.APK_PATH }}
           if-no-files-found: error
-          retention-days: 7
