@@ -422,6 +422,11 @@ private fun SafaTvMainApp() {
                                 Column(Modifier.fillMaxWidth().padding(bottom = 4.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.safa_logo),
+                                        contentDescription = "SAFA TV",
+                                        modifier = Modifier.size(68.dp).clip(RoundedCornerShape(12.dp))
+                                    )
                                     Text("SAFA TV", color = Gold, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold,
                                         modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -520,24 +525,39 @@ private fun SafaTvMainApp() {
                                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                                         )
                                     }
-                                    Row(Modifier.align(Alignment.TopEnd).padding(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        VideoQualityControl(
-                                            currentQuality = currentQuality,
-                                            expanded = qualityMenuExpanded,
-                                            onExpandedChange = { qualityMenuExpanded = it },
-                                            onSelect = { setChannelQuality(it) }
-                                        )
-                                        FilledTonalButton(
-                                            onClick = { showSubtitles = !showSubtitles },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
-                                        ) { Text(if (showSubtitles) "CC ✓" else "CC ×", fontSize = 11.sp) }
-                                        IconButton(onClick={full=true}) {
-                                            Icon(Icons.Default.Fullscreen, "بزرگ‌نمایی", tint=Gold)
-                                        }
+                                    IconButton(onClick={full=true}, modifier=Modifier.align(Alignment.TopEnd).padding(3.dp)) {
+                                        Icon(Icons.Default.Fullscreen, "بزرگ‌نمایی", tint=Gold)
                                     }
                                     FilledTonalButton(onClick={tab=true}, modifier=Modifier.align(Alignment.BottomEnd).padding(8.dp), contentPadding=PaddingValues(horizontal=8.dp, vertical=3.dp)) {
                                         Icon(Icons.Default.Settings, null); Text("ابزارها", fontSize=13.sp)
                                     }
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(top = 4.dp)
+                                        .clip(RoundedCornerShape(10.dp)).background(Color(0xEE100821))
+                                        .border(1.dp, Gold.copy(alpha = .85f), RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    Text("SAFA TV", color = Gold, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+                                    VideoQualityControl(
+                                        currentQuality = currentQuality,
+                                        expanded = qualityMenuExpanded,
+                                        onExpandedChange = { qualityMenuExpanded = it },
+                                        onSelect = { setChannelQuality(it) }
+                                    )
+                                    FilledTonalButton(
+                                        onClick = { showSubtitles = !showSubtitles },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
+                                    ) { Text(if (showSubtitles) "زیرنویس روشن" else "زیرنویس خاموش", fontSize = 10.sp) }
+                                    Icon(Icons.Default.VolumeUp, contentDescription = "صدای شبکه", tint = Gold, modifier = Modifier.size(17.dp))
+                                    Slider(
+                                        value = volume,
+                                        onValueChange = { volume = it; player.volume = it },
+                                        modifier = Modifier.weight(1f),
+                                        valueRange = 0f..1f
+                                    )
                                 }
                             }
                         }

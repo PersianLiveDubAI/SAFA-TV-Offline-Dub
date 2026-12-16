@@ -501,8 +501,8 @@ fun OfflineLanguageTools(
         var speechSamples = 0
         var speechSeen = false
         var noiseFloor = 0.0022f
-        val endSilenceSamples = (SAMPLE_RATE * 0.18f).toInt()
-        val maxPhraseSamples = (SAMPLE_RATE * 2.4f).toInt()
+        val endSilenceSamples = (SAMPLE_RATE * 0.32f).toInt()
+        val maxPhraseSamples = (SAMPLE_RATE * 5.0f).toInt()
 
         try {
             while (offlineDub) {
