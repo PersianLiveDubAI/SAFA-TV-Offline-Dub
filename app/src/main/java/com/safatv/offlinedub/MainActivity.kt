@@ -143,7 +143,7 @@ private fun SafaTvMainApp() {
         // Balanced live-TV buffering: avoid the very long startup delay while retaining
         // enough reserve to absorb short bandwidth drops.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 90_000, 3_000, 8_000)
+            .setBufferDurationsMs(30_000, 120_000, 5_000, 15_000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -192,6 +192,7 @@ private fun SafaTvMainApp() {
         }
     }
     var qualityMenuExpanded by remember { mutableStateOf(false) }
+    var safaMenuExpanded by remember { mutableStateOf(false) }
     var currentQuality by remember { mutableStateOf("خودکار") }
     fun setChannelQuality(quality: String) {
         currentQuality = quality
@@ -416,19 +417,26 @@ private fun SafaTvMainApp() {
                     } else {
                         CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
                         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-                            Column(Modifier.weight(0.28f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
+                            Column(Modifier.weight(0.18f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
                                 .background(Brush.linearGradient(listOf(Color(0xFFD5B8FF), Color(0xFF6A3E9D), Color(0xFF1B0C35)))).border(1.5.dp, Gold.copy(alpha=.85f), RoundedCornerShape(18.dp)).padding(5.dp)) {
                                 // Branding and status indicators live above the channel list, never above the video.
-                                Column(Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                                Column(Modifier.fillMaxWidth().padding(bottom = 3.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Image(
-                                        painter = painterResource(id = R.drawable.safa_logo),
-                                        contentDescription = "SAFA TV",
-                                        modifier = Modifier.size(68.dp).clip(RoundedCornerShape(12.dp))
-                                    )
-                                    Text("SAFA TV", color = Gold, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold,
-                                        modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Image(
+                                            painter = painterResource(id = R.drawable.safa_logo),
+                                            contentDescription = "SAFA TV",
+                                            modifier = Modifier.size(43.dp).clip(RoundedCornerShape(9.dp))
+                                        )
+                                        Text("SAFA TV", color = Gold, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+                                        FilledTonalButton(onClick = { tab = true },
+                                            contentPadding = PaddingValues(horizontal = 5.dp, vertical = 1.dp)) {
+                                            Icon(Icons.Default.Settings, null, modifier = Modifier.size(14.dp))
+                                            Text("ابزار", fontSize = 10.sp)
+                                        }
+                                    }
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.Center) {
                                         val offlineColor = if (offlineDub) Color(0xFF43D17A) else Color(0xFFB7A7C9)
@@ -476,19 +484,19 @@ private fun SafaTvMainApp() {
                                                 try { player.setMediaItem(MediaItem.fromUri(c.streamUrl)); player.prepare(); player.playWhenReady=true }
                                                 catch (_: Exception) { status="نشانی این شبکه معتبر نیست." }
                                             }.padding(horizontal=3.dp, vertical=1.dp), verticalAlignment=Alignment.CenterVertically) {
-                                            Box(Modifier.size(25.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Color(0xFFFFD76A), Color(0xFF6C43A5)))), contentAlignment=Alignment.Center) {
+                                            Box(Modifier.size(30.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Color(0xFFFFD76A), Color(0xFF6C43A5)))), contentAlignment=Alignment.Center) {
                                                 if (!c.logoUrl.isNullOrBlank()) {
                                                     AsyncImage(model=c.logoUrl, contentDescription=c.name, modifier=Modifier.fillMaxSize().clip(CircleShape))
-                                                } else Icon(Icons.Default.Tv, null, tint=Gold, modifier=Modifier.size(15.dp))
+                                                } else Icon(Icons.Default.Tv, null, tint=Gold, modifier=Modifier.size(19.dp))
                                             }
                                             Spacer(Modifier.width(6.dp))
-                                            Text(c.name, color=Pale, fontSize=13.sp, maxLines=1)
+                                            Text(c.name, color=Pale, fontSize=11.sp, maxLines=1)
                                         }
                                     }
                                 }
                                 Text(status, color=Muted, fontSize=13.sp, maxLines=2)
                             }
-                            Column(Modifier.weight(0.72f).fillMaxHeight(), verticalArrangement=Arrangement.spacedBy(0.dp)) {
+                            Column(Modifier.weight(0.82f).fillMaxHeight(), verticalArrangement=Arrangement.spacedBy(0.dp)) {
                                 Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(10.dp))
                                     .border(1.dp, Gold.copy(alpha=.65f), RoundedCornerShape(10.dp)).background(Color.Black)) {
                                     PlayerSurface(player, Modifier.fillMaxSize())
@@ -528,9 +536,21 @@ private fun SafaTvMainApp() {
                                     IconButton(onClick={full=true}, modifier=Modifier.align(Alignment.TopEnd).padding(3.dp)) {
                                         Icon(Icons.Default.Fullscreen, "بزرگ‌نمایی", tint=Gold)
                                     }
-                                    FilledTonalButton(onClick={tab=true}, modifier=Modifier.align(Alignment.BottomEnd).padding(8.dp), contentPadding=PaddingValues(horizontal=8.dp, vertical=3.dp)) {
-                                        Icon(Icons.Default.Settings, null); Text("ابزارها", fontSize=13.sp)
+                                    Row(
+                                        Modifier.align(Alignment.BottomStart).padding(8.dp)
+                                            .clip(RoundedCornerShape(20.dp)).background(Color(0xCC160A2B))
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Default.VolumeUp, contentDescription = "صدای شبکه", tint = Gold, modifier = Modifier.size(18.dp))
+                                        Slider(
+                                            value = volume,
+                                            onValueChange = { volume = it; player.volume = it },
+                                            modifier = Modifier.width(126.dp),
+                                            valueRange = 0f..1f
+                                        )
                                     }
+
                                 }
                                 Row(
                                     Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(top = 4.dp)
@@ -540,24 +560,25 @@ private fun SafaTvMainApp() {
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                                 ) {
-                                    Text("SAFA TV", color = Gold, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
-                                    VideoQualityControl(
-                                        currentQuality = currentQuality,
-                                        expanded = qualityMenuExpanded,
-                                        onExpandedChange = { qualityMenuExpanded = it },
-                                        onSelect = { setChannelQuality(it) }
-                                    )
-                                    FilledTonalButton(
-                                        onClick = { showSubtitles = !showSubtitles },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
-                                    ) { Text(if (showSubtitles) "زیرنویس روشن" else "زیرنویس خاموش", fontSize = 10.sp) }
-                                    Icon(Icons.Default.VolumeUp, contentDescription = "صدای شبکه", tint = Gold, modifier = Modifier.size(17.dp))
-                                    Slider(
-                                        value = volume,
-                                        onValueChange = { volume = it; player.volume = it },
-                                        modifier = Modifier.weight(1f),
-                                        valueRange = 0f..1f
-                                    )
+                                    Box {
+                                        TextButton(onClick = { safaMenuExpanded = true },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
+                                            Text("SAFA TV  ▾", color = Gold, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                                        }
+                                        DropdownMenu(expanded = safaMenuExpanded, onDismissRequest = { safaMenuExpanded = false }) {
+                                            DropdownMenuItem(text = { Text("کیفیت فعلی: $currentQuality") },
+                                                onClick = { safaMenuExpanded = false })
+                                            listOf("خودکار", "1080p", "720p", "360p").forEach { q ->
+                                                DropdownMenuItem(text = { Text(q) },
+                                                    onClick = { setChannelQuality(q); safaMenuExpanded = false })
+                                            }
+                                            DropdownMenuItem(
+                                                text = { Text(if (showSubtitles) "خاموش کردن زیرنویس" else "روشن کردن زیرنویس") },
+                                                onClick = { showSubtitles = !showSubtitles; safaMenuExpanded = false }
+                                            )
+                                        }
+                                    }
+                                    Text("تنظیم صدا داخل پنجره پخش", color = Muted, fontSize = 10.sp)
                                 }
                             }
                         }

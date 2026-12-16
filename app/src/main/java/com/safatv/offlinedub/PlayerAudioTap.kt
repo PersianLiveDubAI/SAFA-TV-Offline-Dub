@@ -148,8 +148,10 @@ class PlayerPcmTapProcessor : AudioProcessor {
         if (PlayerAudioTap.hasListeners()) {
             PlayerAudioTap.enqueuePcm(inputBuffer, inputFormat.sampleRate, inputFormat.channelCount, inputFormat.encoding)
         }
-        // Keep the original decoded PCM unchanged for the audio sink.
-        outputBuffer = inputBuffer.duplicate().order(inputBuffer.order())
+        // Zero-copy pass-through: avoid allocating/copying a new direct buffer on
+        // ExoPlayer's real-time audio thread. The slice has independent position/limit
+        // while preserving the original decoded PCM bytes for the downstream AudioSink.
+        outputBuffer = inputBuffer.slice().order(inputBuffer.order())
         inputBuffer.position(inputBuffer.limit())
     }
 
