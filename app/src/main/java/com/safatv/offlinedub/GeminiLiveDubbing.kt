@@ -52,8 +52,8 @@ class GeminiLiveDubbing(
     @Volatile private var outputVolume = initialOutputVolume.coerceIn(0f, 1f)
     @Volatile private var socket: WebSocket? = null
     @Volatile private var activeTrack: AudioTrack? = null
-    private val inputQueue = ArrayBlockingQueue<ShortArray>(24)
-    private val outputQueue = ArrayBlockingQueue<ByteArray>(32)
+    private val inputQueue = ArrayBlockingQueue<ShortArray>(12)
+    private val outputQueue = ArrayBlockingQueue<ByteArray>(12)
 
     private val inputWorker = Thread({ sendInputLoop() }, "Safa-LiveTranslate-Input").apply {
         isDaemon = true
@@ -139,6 +139,7 @@ class GeminiLiveDubbing(
                 ready.completeExceptionally(IOException(detail, t))
                 if (socket === webSocket) socket = null
                 if (!closed.get()) onStatus("اتصال دوبله زنده قطع شد: $detail")
+                discardStaleAudio()
                 if (hasConnected && !closed.get()) scheduleReconnect()
             }
 
@@ -146,6 +147,7 @@ class GeminiLiveDubbing(
                 if (!ready.isCompleted) ready.completeExceptionally(IOException("نشست Gemini بسته شد: $code $reason"))
                 if (socket === webSocket) socket = null
                 if (!closed.get()) onStatus("نشست دوبله زنده بسته شد ($code): $reason")
+                discardStaleAudio()
                 if (hasConnected && !closed.get()) scheduleReconnect()
             }
         })
@@ -179,6 +181,14 @@ class GeminiLiveDubbing(
             }
             reconnecting.set(false)
         }, "Safa-LiveTranslate-Reconnect").apply { isDaemon = true; start() }
+    }
+
+    /** Drop delayed input/output after a socket interruption; live dubbing must not replay old speech. */
+    private fun discardStaleAudio() {
+        inputQueue.clear()
+        outputQueue.clear()
+        runCatching { activeTrack?.pause() }
+        runCatching { activeTrack?.flush() }
     }
 
     /** Called from the PCM tap. Never waits for network or playback. */
@@ -262,7 +272,9 @@ class GeminiLiveDubbing(
                 .setSampleRate(OUTPUT_RATE)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                 .build())
-            .setBufferSizeInBytes(maxOf(minBuffer, OUTPUT_RATE * 2 / 2))
+            // Keep a short hardware queue: a one-second AudioTrack buffer makes live
+            // translation noticeably late even when the network is fast.
+            .setBufferSizeInBytes(maxOf(minBuffer, OUTPUT_RATE / 2))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         check(track.state == AudioTrack.STATE_INITIALIZED) { "ساخت خروجی صدای دوبله ناموفق بود." }

@@ -15,7 +15,8 @@ object PlayerAudioTap {
         val bytes: ByteArray,
         val length: Int,
         val sampleRate: Int,
-        val channels: Int
+        val channels: Int,
+        val encoding: Int
     )
 
     private val listeners = CopyOnWriteArrayList<(ShortArray) -> Unit>()
@@ -52,13 +53,14 @@ object PlayerAudioTap {
      * are deferred to a bounded worker queue; stale observation blocks are dropped under load.
      * The original PCM is passed through unchanged by PlayerPcmTapProcessor below.
      */
-    internal fun enqueuePcm(buffer: ByteBuffer, sampleRate: Int, channels: Int) {
+    internal fun enqueuePcm(buffer: ByteBuffer, sampleRate: Int, channels: Int, encoding: Int) {
         if (listeners.isEmpty() || !buffer.hasRemaining() || sampleRate <= 0 || channels <= 0) return
+        if (encoding != C.ENCODING_PCM_16BIT && encoding != C.ENCODING_PCM_FLOAT) return
         val source = buffer.duplicate()
         val length = source.remaining()
         val bytes = acquireBuffer(length)
         source.get(bytes, 0, length)
-        val chunk = PcmChunk(bytes, length, sampleRate, channels)
+        val chunk = PcmChunk(bytes, length, sampleRate, channels, encoding)
         if (!queue.offer(chunk)) {
             recycle(queue.poll())
             if (!queue.offer(chunk)) recycle(chunk)
@@ -71,27 +73,44 @@ object PlayerAudioTap {
         workerStarted = true
         Thread({
             var lastRate = -1
+            var lastChannels = -1
+            var lastEncoding = -1
             var position = 0.0
             while (true) {
                 val chunk = try { queue.take() } catch (_: InterruptedException) { continue }
                 try {
                     if (listeners.isEmpty()) continue
-                    if (chunk.sampleRate != lastRate) {
+                    if (chunk.sampleRate != lastRate || chunk.channels != lastChannels || chunk.encoding != lastEncoding) {
                         lastRate = chunk.sampleRate
+                        lastChannels = chunk.channels
+                        lastEncoding = chunk.encoding
                         position = 0.0
                     }
                     val input = ByteBuffer.wrap(chunk.bytes, 0, chunk.length).order(ByteOrder.LITTLE_ENDIAN)
                     val channels = max(1, chunk.channels)
-                    val frames = chunk.length / (2 * channels)
+                    val bytesPerSample = if (chunk.encoding == C.ENCODING_PCM_FLOAT) 4 else 2
+                    val frames = chunk.length / (bytesPerSample * channels)
                     if (frames <= 0) continue
                     val ratio = chunk.sampleRate.toDouble() / 16000.0
-                    val mono = ShortArray((frames / ratio + 2).toInt().coerceAtLeast(1))
+                    val mono = ShortArray((frames / ratio + 3).toInt().coerceAtLeast(1))
                     var out = 0
                     while (position < frames && out < mono.size) {
-                        val frame = position.toInt().coerceIn(0, frames - 1)
-                        var sum = 0
-                        repeat(channels) { sum += input.getShort((frame * channels + it) * 2).toInt() }
-                        mono[out++] = (sum / channels).toShort()
+                        val frame0 = position.toInt().coerceIn(0, frames - 1)
+                        val frame1 = (frame0 + 1).coerceAtMost(frames - 1)
+                        val fraction = (position - frame0).toFloat()
+                        var sum = 0f
+                        repeat(channels) { channel ->
+                            val offset0 = (frame0 * channels + channel) * bytesPerSample
+                            val offset1 = (frame1 * channels + channel) * bytesPerSample
+                            val a = if (chunk.encoding == C.ENCODING_PCM_FLOAT)
+                                input.getFloat(offset0).coerceIn(-1f, 1f) * 32767f
+                            else input.getShort(offset0).toFloat()
+                            val b = if (chunk.encoding == C.ENCODING_PCM_FLOAT)
+                                input.getFloat(offset1).coerceIn(-1f, 1f) * 32767f
+                            else input.getShort(offset1).toFloat()
+                            sum += a + (b - a) * fraction
+                        }
+                        mono[out++] = (sum / channels).toInt().coerceIn(-32768, 32767).toShort()
                         position += ratio
                     }
                     position -= frames
@@ -122,15 +141,15 @@ class PlayerPcmTapProcessor : AudioProcessor {
 
     override fun isActive(): Boolean = inputFormat != AudioProcessor.AudioFormat.NOT_SET &&
         inputFormat.sampleRate > 0 && inputFormat.channelCount > 0 &&
-        inputFormat.encoding == C.ENCODING_PCM_16BIT
+        (inputFormat.encoding == C.ENCODING_PCM_16BIT || inputFormat.encoding == C.ENCODING_PCM_FLOAT)
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         if (!inputBuffer.hasRemaining()) return
         if (PlayerAudioTap.hasListeners()) {
-            PlayerAudioTap.enqueuePcm(inputBuffer, inputFormat.sampleRate, inputFormat.channelCount)
+            PlayerAudioTap.enqueuePcm(inputBuffer, inputFormat.sampleRate, inputFormat.channelCount, inputFormat.encoding)
         }
         // Keep the original decoded PCM unchanged for the audio sink.
-        outputBuffer = inputBuffer.duplicate()
+        outputBuffer = inputBuffer.duplicate().order(inputBuffer.order())
         inputBuffer.position(inputBuffer.limit())
     }
 

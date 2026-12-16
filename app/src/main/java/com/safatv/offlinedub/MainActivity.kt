@@ -159,7 +159,7 @@ private fun SafaTvMainApp() {
                 enableAudioOutputPlaybackParams: Boolean
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(false)
+                    .setEnableFloatOutput(true)
                     .setAudioProcessors(arrayOf(pcmTapProcessor))
                     .build()
             }
@@ -229,7 +229,7 @@ private fun SafaTvMainApp() {
     var showSubtitles by remember { mutableStateOf(true) }
     var onlineDubVolume by remember { mutableFloatStateOf(1f) }
     var playOriginalDuringDub by remember { mutableStateOf(true) }
-    LaunchedEffect(volume, dubbingPlaybackActive, offlineDub, geminiReady, playOriginalDuringDub) { player.volume = if (dubbingPlaybackActive || offlineDub || geminiReady) { if (playOriginalDuringDub) (volume * 0.42f).coerceIn(0f, 1f) else 0f } else volume }
+    LaunchedEffect(volume, dubbingPlaybackActive, offlineDub, geminiReady, playOriginalDuringDub) { player.volume = if (dubbingPlaybackActive || offlineDub || geminiReady) { if (playOriginalDuringDub) (volume * 0.72f).coerceIn(0f, 1f) else 0f } else volume }
     var categories by remember { mutableStateOf(listOf("ایران", "اروپا", "ترکیه")) }
     var selectedCategory by remember { mutableStateOf("همه") }
     var savedPlaylists by remember { mutableStateOf(readSavedPlaylists(context)) }

@@ -312,7 +312,7 @@ fun OfflineLanguageTools(
                         task = "transcribe"
                     ),
                     tokens = File(w, "tiny-tokens.txt").absolutePath,
-                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 3),
+                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(1, 2),
                     provider = "cpu",
                     modelType = "whisper"
                 )
@@ -326,7 +326,7 @@ fun OfflineLanguageTools(
                         tokens = File(v, "tokens.txt").absolutePath,
                         dataDir = File(v, "espeak-ng-data").absolutePath
                     ),
-                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(1, 2),
+                    numThreads = 1,
                     debug = false,
                     provider = "cpu"
                 ),
@@ -341,7 +341,7 @@ fun OfflineLanguageTools(
 
     suspend fun speakPersian(text: String) = withContext(Dispatchers.Default) {
         val engine = tts ?: throw IllegalStateException("مدل صدای فارسی بارگذاری نشده است")
-        val audio = engine.generateWithConfig(text, GenerationConfig(sid = 0, speed = 1.22f, silenceScale = 0.018f))
+        val audio = engine.generateWithConfig(text, GenerationConfig(sid = 0, speed = 1.30f, silenceScale = 0.008f))
         // Trim only long trailing near-silence while preserving a short natural speech tail.
         val lastAudible = audio.samples.indexOfLast { kotlin.math.abs(it) > 0.004f }
         val trimmedEnd = if (lastAudible >= 0) minOf(audio.samples.size, lastAudible + audio.sampleRate / 10) else audio.samples.size
@@ -501,7 +501,7 @@ fun OfflineLanguageTools(
         var speechSamples = 0
         var speechSeen = false
         var noiseFloor = 0.0022f
-        val endSilenceSamples = (SAMPLE_RATE * 0.15f).toInt()
+        val endSilenceSamples = (SAMPLE_RATE * 0.18f).toInt()
         val maxPhraseSamples = (SAMPLE_RATE * 2.4f).toInt()
 
         try {
@@ -515,7 +515,7 @@ fun OfflineLanguageTools(
                     energy += value * value
                 }
                 val rms = kotlin.math.sqrt(energy / chunk.size).toFloat()
-                val threshold = maxOf(0.0021f, noiseFloor * 2.0f)
+                val threshold = maxOf(0.0016f, noiseFloor * 1.7f)
                 val voiced = rms > threshold
 
                 if (!speechSeen) {
