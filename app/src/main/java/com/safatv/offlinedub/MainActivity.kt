@@ -159,7 +159,7 @@ private fun SafaTvMainApp() {
                 enableAudioOutputPlaybackParams: Boolean
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(true)
+                    .setEnableFloatOutput(false)
                     .setAudioProcessors(arrayOf(pcmTapProcessor))
                     .build()
             }
@@ -537,29 +537,15 @@ private fun SafaTvMainApp() {
                                         Icon(Icons.Default.Fullscreen, "بزرگ‌نمایی", tint=Gold)
                                     }
                                     Row(
-                                        Modifier.align(Alignment.BottomStart).padding(8.dp)
-                                            .clip(RoundedCornerShape(20.dp)).background(Color(0xCC160A2B))
-                                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                        Modifier.align(Alignment.BottomEnd).fillMaxWidth()
+                                            .padding(6.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xEE100821))
+                                            .border(1.dp, Gold.copy(alpha = .85f), RoundedCornerShape(10.dp))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
                                     ) {
-                                        Icon(Icons.Default.VolumeUp, contentDescription = "صدای شبکه", tint = Gold, modifier = Modifier.size(18.dp))
-                                        Slider(
-                                            value = volume,
-                                            onValueChange = { volume = it; player.volume = it },
-                                            modifier = Modifier.width(126.dp),
-                                            valueRange = 0f..1f
-                                        )
-                                    }
-
-                                }
-                                Row(
-                                    Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(top = 4.dp)
-                                        .clip(RoundedCornerShape(10.dp)).background(Color(0xEE100821))
-                                        .border(1.dp, Gold.copy(alpha = .85f), RoundedCornerShape(10.dp))
-                                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                                ) {
                                     Box {
                                         TextButton(onClick = { safaMenuExpanded = true },
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
@@ -578,7 +564,6 @@ private fun SafaTvMainApp() {
                                             )
                                         }
                                     }
-                                    Text("تنظیم صدا داخل پنجره پخش", color = Muted, fontSize = 10.sp)
                                 }
                             }
                         }

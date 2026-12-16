@@ -312,7 +312,7 @@ fun OfflineLanguageTools(
                         task = "transcribe"
                     ),
                     tokens = File(w, "tiny-tokens.txt").absolutePath,
-                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(1, 2),
+                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4),
                     provider = "cpu",
                     modelType = "whisper"
                 )
@@ -326,11 +326,11 @@ fun OfflineLanguageTools(
                         tokens = File(v, "tokens.txt").absolutePath,
                         dataDir = File(v, "espeak-ng-data").absolutePath
                     ),
-                    numThreads = 1,
+                    numThreads = 2,
                     debug = false,
                     provider = "cpu"
                 ),
-                maxNumSentences = 1
+                maxNumSentences = 2
             )
         ) } catch (error: Exception) {
             try { rec.release() } catch (_: Exception) { }
@@ -341,7 +341,7 @@ fun OfflineLanguageTools(
 
     suspend fun speakPersian(text: String) = withContext(Dispatchers.Default) {
         val engine = tts ?: throw IllegalStateException("مدل صدای فارسی بارگذاری نشده است")
-        val audio = engine.generateWithConfig(text, GenerationConfig(sid = 0, speed = 1.05f, silenceScale = 0.008f))
+        val audio = engine.generateWithConfig(text, GenerationConfig(sid = 0, speed = 1.0f, silenceScale = 0.65f))
         // Trim only long trailing near-silence while preserving a short natural speech tail.
         val lastAudible = audio.samples.indexOfLast { kotlin.math.abs(it) > 0.004f }
         val trimmedEnd = if (lastAudible >= 0) minOf(audio.samples.size, lastAudible + audio.sampleRate / 10) else audio.samples.size
@@ -355,7 +355,7 @@ fun OfflineLanguageTools(
         val track = AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             .setAudioFormat(format)
-            .setBufferSizeInBytes(maxOf(minBuffer, audio.sampleRate / 4 * 4))
+            .setBufferSizeInBytes(maxOf(minBuffer, audio.sampleRate * 4 / 5))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         try {
@@ -430,11 +430,11 @@ fun OfflineLanguageTools(
         }
         val rms = kotlin.math.sqrt(sumSquares / output.size).toFloat()
         if (rms > 0.0008f && peak > 0.001f) {
-            val gain = (0.105f / rms).coerceIn(0.8f, 2.2f)
+            val gain = (0.085f / rms).coerceIn(0.85f, 1.8f)
             for (i in output.indices) {
                 val amplified = output[i] * gain
                 // Smooth saturation avoids harsh clipping on sudden loud syllables.
-                output[i] = (amplified / (1f + kotlin.math.abs(amplified) * 0.22f)).coerceIn(-0.92f, 0.92f)
+                output[i] = (amplified / (1f + kotlin.math.abs(amplified) * 0.16f)).coerceIn(-0.95f, 0.95f)
             }
         }
         return output
@@ -462,7 +462,7 @@ fun OfflineLanguageTools(
 
         // ASR and Persian dubbing run in separate workers. Previously TTS playback
         // blocked Whisper decoding, causing the recognizer to fall behind the live stream.
-        val recognizedQueue = Channel<String>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val recognizedQueue = Channel<String>(capacity = 3, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val recognitionWorker = launch(Dispatchers.Default) {
             for (audio in phraseQueue) {
                 processing = true
@@ -501,8 +501,8 @@ fun OfflineLanguageTools(
         var speechSamples = 0
         var speechSeen = false
         var noiseFloor = 0.0022f
-        val endSilenceSamples = (SAMPLE_RATE * 0.36f).toInt()
-        val maxPhraseSamples = (SAMPLE_RATE * 7.0f).toInt()
+        val endSilenceSamples = (SAMPLE_RATE * 0.28f).toInt()
+        val maxPhraseSamples = (SAMPLE_RATE * 6.0f).toInt()
 
         try {
             while (offlineDub) {
