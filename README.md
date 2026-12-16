@@ -1,4 +1,4 @@
-# SAFA TV Offline Dub 0.8.23
+# SAFA TV Offline Dub 0.8.24
 
 Android IPTV player with online live Persian translation/dubbing and offline Persian dubbing.
 
