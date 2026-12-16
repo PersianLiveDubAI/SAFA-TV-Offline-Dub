@@ -492,11 +492,19 @@ private fun SafaTvMainApp() {
                                 Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(10.dp))
                                     .border(1.5.dp, Color(0xFF72E9E8), RoundedCornerShape(10.dp)).background(Color.Black)) {
                                     if (selected < 0) {
-                                        Image(
-                                            painter = painterResource(id = R.drawable.safa_welcome),
-                                            contentDescription = "SAFA TV welcome landscape",
-                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        listOf(
+                                                            Color(0xFF063744),
+                                                            Color(0xFF08758A),
+                                                            Color(0xFF1596A8),
+                                                            Color(0xFF052D3A)
+                                                        )
+                                                    )
+                                                )
                                         )
                                         Column(
                                             modifier = Modifier.align(Alignment.Center).padding(12.dp),
