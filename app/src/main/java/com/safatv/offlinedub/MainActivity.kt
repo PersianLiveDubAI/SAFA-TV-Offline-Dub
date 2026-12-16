@@ -193,6 +193,7 @@ private fun SafaTvMainApp() {
         }
     }
     var qualityMenuExpanded by remember { mutableStateOf(false) }
+    var safaMenuExpanded by remember { mutableStateOf(false) }
     var currentQuality by remember { mutableStateOf("خودکار") }
     fun setChannelQuality(quality: String) {
         currentQuality = quality
@@ -377,18 +378,28 @@ private fun SafaTvMainApp() {
                                 contentPadding=PaddingValues(10.dp)) {
                                 Icon(Icons.Default.Close, "بازگشت به فهرست")
                             }
-                            Row(Modifier.align(Alignment.TopEnd).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                VideoQualityControl(
-                                    currentQuality = currentQuality,
-                                    expanded = qualityMenuExpanded,
-                                    onExpandedChange = { qualityMenuExpanded = it },
-                                    onSelect = { setChannelQuality(it) }
+                            Box(Modifier.align(Alignment.BottomStart).padding(12.dp)) {
+                                Text(
+                                    "SAFA TV ▼",
+                                    color = Gold,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.clickable { safaMenuExpanded = true }.padding(8.dp)
                                 )
-                                Spacer(Modifier.width(6.dp))
-                                FilledTonalButton(
-                                onClick = { showSubtitles = !showSubtitles },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                            ) { Text(if (showSubtitles) "زیرنویس روشن" else "زیرنویس خاموش", fontSize = 11.sp) }
+                                DropdownMenu(expanded = safaMenuExpanded, onDismissRequest = { safaMenuExpanded = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("کیفیت پخش: $currentQuality") },
+                                        onClick = { safaMenuExpanded = false; qualityMenuExpanded = true }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (showSubtitles) "زیرنویس: روشن" else "زیرنویس: خاموش") },
+                                        onClick = { showSubtitles = !showSubtitles; safaMenuExpanded = false }
+                                    )
+                                }
+                                DropdownMenu(expanded = qualityMenuExpanded, onDismissRequest = { qualityMenuExpanded = false }) {
+                                    listOf("خودکار", "1080p", "720p", "360p").forEach { quality ->
+                                        DropdownMenuItem(text = { Text(quality) }, onClick = { setChannelQuality(quality); qualityMenuExpanded = false })
+                                    }
+                                }
                             }
                             if (showSubtitles && (geminiEnabled || offlineDub) && geminiCaption.isNotBlank()) {
                                 Text(
@@ -539,28 +550,52 @@ private fun SafaTvMainApp() {
                                     }
                                     // SAFA TV controls are overlaid inside the player at the bottom.
                                     // Keep the separate tools screen and all of its M3U/dubbing controls intact.
-                                    Row(
-                                        modifier = Modifier.align(Alignment.BottomCenter)
-                                            .fillMaxWidth(0.98f)
-                                            .padding(start = 8.dp, end = 8.dp, bottom = 7.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(Color(0xD9062F3D))
-                                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    Box(
+                                        modifier = Modifier.align(Alignment.BottomStart)
+                                            .padding(start = 12.dp, bottom = 10.dp)
                                     ) {
-                                        Text("SAFA TV ▼", color = Color(0xFFFFD978), fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                        VideoQualityControl(
-                                            currentQuality = currentQuality,
-                                            expanded = qualityMenuExpanded,
-                                            onExpandedChange = { qualityMenuExpanded = it },
-                                            onSelect = { setChannelQuality(it) }
+                                        Text(
+                                            text = "SAFA TV ▼",
+                                            color = Color(0xFFFFD978),
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { safaMenuExpanded = true }
+                                                .padding(horizontal = 8.dp, vertical = 6.dp)
                                         )
-                                        FilledTonalButton(
-                                            onClick = { showSubtitles = !showSubtitles },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                        DropdownMenu(
+                                            expanded = safaMenuExpanded,
+                                            onDismissRequest = { safaMenuExpanded = false }
                                         ) {
-                                            Text(if (showSubtitles) "زیرنویس روشن" else "زیرنویس خاموش", fontSize = 10.sp)
+                                            DropdownMenuItem(
+                                                text = { Text("کیفیت پخش: $currentQuality") },
+                                                onClick = {
+                                                    safaMenuExpanded = false
+                                                    qualityMenuExpanded = true
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(if (showSubtitles) "زیرنویس: روشن" else "زیرنویس: خاموش") },
+                                                onClick = {
+                                                    showSubtitles = !showSubtitles
+                                                    safaMenuExpanded = false
+                                                }
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = qualityMenuExpanded,
+                                            onDismissRequest = { qualityMenuExpanded = false }
+                                        ) {
+                                            listOf("خودکار", "1080p", "720p", "360p").forEach { quality ->
+                                                DropdownMenuItem(
+                                                    text = { Text(quality) },
+                                                    onClick = {
+                                                        setChannelQuality(quality)
+                                                        qualityMenuExpanded = false
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                     IconButton(onClick={full=true}, modifier=Modifier.align(Alignment.TopEnd).padding(3.dp)) {
@@ -571,7 +606,11 @@ private fun SafaTvMainApp() {
                         }
                     }
                 }
-                if (tab) ToolsPanel(offlineDub, {offlineDub=it; if (it) geminiEnabled=false},
+            }
+        }
+        if (tab) {
+            Box(Modifier.fillMaxSize()) {
+                ToolsPanel(offlineDub, {offlineDub=it; if (it) geminiEnabled=false},
                     modifier=Modifier.fillMaxSize(),
                     onBack={tab=false}, onPickFile={filePicker.launch(arrayOf("*/*"))},
                     onPickFolder={folderPicker.launch(null)}, url=url, onUrlChange={url=it},
