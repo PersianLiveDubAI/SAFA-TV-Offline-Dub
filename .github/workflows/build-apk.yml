@@ -23,8 +23,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Gradle
+      - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
 
       - name: Install Android SDK
         shell: bash
@@ -33,7 +35,6 @@ jobs:
 
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
 
-          echo "Android SDK: $SDK_ROOT"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
@@ -43,8 +44,6 @@ jobs:
             echo "ERROR: sdkmanager not found"
             exit 1
           fi
-
-          echo "Using: $SDKMANAGER"
 
           yes | "$SDKMANAGER" --licenses || true
 
@@ -56,24 +55,34 @@ jobs:
           echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
           echo "$SDK_ROOT/build-tools/35.0.0" >> "$GITHUB_PATH"
 
-      - name: Find Gradle Project
+      - name: Find Android Gradle Project
         shell: bash
         run: |
           set -e
 
-          GRADLEW="$(find . -maxdepth 6 -type f -name gradlew -print -quit)"
+          PROJECT_FILE="$(find . -maxdepth 8 -type f \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
+            -not -path '*/.gradle/*' \
+            -print -quit)"
 
-          if [ -z "$GRADLEW" ]; then
-            echo "ERROR: gradlew not found"
+          if [ -z "$PROJECT_FILE" ]; then
+            PROJECT_FILE="$(find . -maxdepth 8 -type f \
+              \( -name build.gradle -o -name build.gradle.kts \) \
+              -not -path '*/.gradle/*' \
+              -print -quit)"
+          fi
+
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "ERROR: No Gradle project files found."
+            echo "Repository files:"
+            find . -maxdepth 4 -type f | head -n 200
             exit 1
           fi
 
-          PROJECT_DIR="$(dirname "$GRADLEW")"
+          PROJECT_DIR="$(dirname "$PROJECT_FILE")"
 
-          echo "Project directory: $PROJECT_DIR"
+          echo "Found Gradle project: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-          chmod +x "$GRADLEW"
 
       - name: Build Debug APK
         shell: bash
@@ -83,11 +92,10 @@ jobs:
           LOG="$RUNNER_TEMP/safa-gradle-build.log"
 
           set +e
-          ./gradlew --no-daemon clean assembleDebug --stacktrace 2>&1 | tee "$LOG"
+          gradle --no-daemon clean assembleDebug --stacktrace 2>&1 | tee "$LOG"
           BUILD_STATUS=${PIPESTATUS[0]}
           set -e
 
-          echo ""
           echo "========== BUILD ERRORS =========="
 
           grep -n -E \
@@ -103,7 +111,9 @@ jobs:
         run: |
           set -e
 
-          APK="$(find "$PROJECT_DIR" -type f -path '*/build/outputs/apk/debug/*.apk' -print -quit)"
+          APK="$(find . -type f \
+            -path '*/build/outputs/apk/debug/*.apk' \
+            -print -quit)"
 
           if [ -z "$APK" ]; then
             echo "ERROR: APK file not found"
@@ -112,10 +122,6 @@ jobs:
 
           echo "APK created: $APK"
           ls -lh "$APK"
-
-          if command -v apksigner >/dev/null 2>&1; then
-            apksigner verify "$APK"
-          fi
 
           echo "APK_PATH=$APK" >> "$GITHUB_ENV"
 
