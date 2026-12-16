@@ -1,7 +1,1 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FFD76A" android:pathData="M25,32h58c4,0 7,3 7,7v29c0,4 -3,7 -7,7h-58c-4,0 -7,-3 -7,-7v-29c0,-4 3,-7 7,-7z"/>
-    <path android:fillColor="#190D32" android:pathData="M25,38h58v32h-58z"/>
-    <path android:fillColor="#8D62D8" android:pathData="M30,42h48v24h-48z"/>
-    <path android:fillColor="#FFF4D6" android:pathData="M48,45l17,9 -17,9z"/>
-    <path android:fillColor="#FFD76A" android:pathData="M42,20h5v13h-5zM61,20h5v13h-5zM43,75h22v5h-22zM34,80h40v6h-40z"/>
-</vector>
+<bitmap xmlns:android="http://schemas.android.com/apk/res/android" android:src="@drawable/safa_logo" android:gravity="center" />
