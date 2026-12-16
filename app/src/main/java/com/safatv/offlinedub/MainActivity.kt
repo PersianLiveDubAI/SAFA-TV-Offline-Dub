@@ -610,6 +610,7 @@ private fun SafaTvMainApp() {
         }
     }
 }
+}
 
 @Composable private fun fieldColors() = OutlinedTextFieldDefaults.colors(
     focusedBorderColor=Gold, unfocusedBorderColor=Color(0x887DECF0),
