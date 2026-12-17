@@ -2,6 +2,7 @@ package com.safatv.offlinedub
 
 import android.content.Context
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -13,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.*
@@ -138,6 +140,16 @@ fun OfflineLanguageTools(
     var recognizer by remember { mutableStateOf<OfflineRecognizer?>(null) }
     var tts by remember { mutableStateOf<OfflineTts?>(null) }
     var loopJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var recording by remember { mutableStateOf(false) }
+    var recordingStatus by remember { mutableStateOf("ضبط میکس خاموش است.") }
+    var originalRecordVolume by remember { mutableFloatStateOf(0.35f) }
+    var dubRecordVolume by remember { mutableFloatStateOf(1.0f) }
+    val originalRecordGain = remember { AtomicReference(0.35f) }
+    val dubRecordGain = remember { AtomicReference(1.0f) }
+    val mixRecorder = remember { AtomicReference<OfflineMixRecorder?>(null) }
+    val recordListener: (ShortArray) -> Unit = remember {
+        { samples -> mixRecorder.get()?.write(samples, SAMPLE_RATE, false, originalRecordGain.get()) }
+    }
 
     fun whisperFilesDir(): File = File(context.filesDir, WHISPER_DIR)
     fun voiceFilesDir(): File = File(context.filesDir, PERSIAN_TTS_DIR)
@@ -154,6 +166,8 @@ fun OfflineLanguageTools(
 
     DisposableEffect(Unit) {
         onDispose {
+            PlayerAudioTap.removeListener(recordListener)
+            mixRecorder.getAndSet(null)?.finish()
             PlayerAudioTap.removeListener(liveAudioListener)
             liveSessionRef.getAndSet(null)?.close()
             liveSession = null
@@ -332,7 +346,15 @@ fun OfflineLanguageTools(
                     // Whisper Base is memory-intensive on entry-level Android devices.
                     // A single inference thread lowers native peak memory and avoids
                     // starving ExoPlayer/audio playback; allow two on larger devices.
-                    numThreads = if ((context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).memoryClass <= 256) 1 else 2,
+                    numThreads = run {
+                        val memoryClass = (context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).memoryClass
+                        when {
+                            memoryClass <= 192 -> 1
+                            Runtime.getRuntime().availableProcessors() >= 8 -> 4
+                            Runtime.getRuntime().availableProcessors() >= 4 -> 3
+                            else -> 2
+                        }
+                    },
                     provider = "cpu",
                     modelType = "whisper"
                 )
@@ -379,7 +401,7 @@ fun OfflineLanguageTools(
         val engine = tts ?: throw IllegalStateException("مدل صدای فارسی بارگذاری نشده است")
         val cleanText = normalizePersianSpeechText(text)
         if (cleanText.isBlank()) return@withContext FloatArray(0) to SAMPLE_RATE
-        val audio = engine.generateWithConfig(cleanText, GenerationConfig(sid = 0, speed = 1.0f, silenceScale = 0.45f))
+        val audio = engine.generateWithConfig(cleanText, GenerationConfig(sid = 0, speed = 1.12f, silenceScale = 0.30f))
         // Remove only long trailing silence; retain a short natural tail.
         val lastAudible = audio.samples.indexOfLast { kotlin.math.abs(it) > 0.004f }
         val trimmedEnd = if (lastAudible >= 0) minOf(audio.samples.size, lastAudible + audio.sampleRate / 12) else audio.samples.size
@@ -518,6 +540,7 @@ fun OfflineLanguageTools(
             for (segment in speechQueue) {
                 try {
                     onDubbingPlaybackChange(true)
+                    mixRecorder.get()?.write(segment.samples, segment.sampleRate, true, dubRecordGain.get())
                     offlineSpeechPlayer.play(segment.samples, segment.sampleRate)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -537,8 +560,8 @@ fun OfflineLanguageTools(
         var speechSamples = 0
         var speechSeen = false
         var noiseFloor = 0.0022f
-        val endSilenceSamples = (SAMPLE_RATE * 0.38f).toInt()
-        val maxPhraseSamples = (SAMPLE_RATE * 4.8f).toInt()
+        val endSilenceSamples = (SAMPLE_RATE * 0.26f).toInt()
+        val maxPhraseSamples = (SAMPLE_RATE * 3.8f).toInt()
 
         try {
             while (true) {
@@ -788,6 +811,41 @@ fun OfflineLanguageTools(
             if (offlineDub) Icon(Icons.Default.Stop, null) else Icon(Icons.Default.VolumeUp, null)
             Spacer(Modifier.width(7.dp)); Text(if (offlineDub) "قطع دوبله آفلاین" else "شروع دوبله آفلاین از صدای شبکه")
         }
+        HorizontalDivider(color = OfflineGold.copy(alpha = .35f))
+        Text("ضبط میکس صدای شبکه و دوبله", color = OfflineGold, fontSize = 15.sp)
+        Text("صدای اصلی و دوبله فارسی در یک فایل WAV با هم ترکیب می‌شوند؛ میزان هرکدام را جداگانه تنظیم کنید.", color = OfflineSoft, fontSize = 12.sp)
+        Text("صدای اصلی: ${(originalRecordVolume * 100).toInt()}٪", color = OfflineSoft, fontSize = 12.sp)
+        Slider(value = originalRecordVolume, onValueChange = { originalRecordVolume = it; originalRecordGain.set(it) }, valueRange = 0f..1f)
+        Text("صدای دوبله: ${(dubRecordVolume * 100).toInt()}٪", color = OfflineSoft, fontSize = 12.sp)
+        Slider(value = dubRecordVolume, onValueChange = { dubRecordVolume = it; dubRecordGain.set(it) }, valueRange = 0f..1f)
+        OutlinedButton(
+            enabled = recording || offlineDub || liveSession != null,
+            onClick = {
+                if (!recording) {
+                    runCatching {
+                        val outputDir = File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC) ?: context.filesDir, "SAFA-TV")
+                        outputDir.mkdirs()
+                        val file = File(outputDir, "SAFA-Mix-${System.currentTimeMillis()}.wav")
+                        val recorder = OfflineMixRecorder(file)
+                        mixRecorder.set(recorder)
+                        PlayerAudioTap.addListener(recordListener)
+                        recording = true
+                        recordingStatus = "در حال ضبط میکس؛ فایل در پوشه Android/data/.../files/Music/SAFA-TV ذخیره می‌شود."
+                    }.onFailure { recordingStatus = "شروع ضبط ناموفق بود: ${it.localizedMessage}" }
+                } else {
+                    PlayerAudioTap.removeListener(recordListener)
+                    val saved = mixRecorder.getAndSet(null)?.finish()
+                    recording = false
+                    recordingStatus = saved?.let { "ضبط ذخیره شد: ${it.absolutePath}" } ?: "ضبط متوقف شد."
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(if (recording) Icons.Default.Stop else Icons.Default.FiberManualRecord, null)
+            Spacer(Modifier.width(6.dp))
+            Text(if (recording) "توقف و ذخیره ضبط" else "شروع ضبط میکس")
+        }
+        Text(recordingStatus, color = OfflineSoft, fontSize = 11.sp)
         Text(speechStatus, color = OfflineSoft, fontSize = 14.sp)
         Text(voiceStatus, color = OfflineSoft, fontSize = 14.sp)
         Text(status, color = OfflineGold, fontSize = 14.sp)
@@ -1020,6 +1078,97 @@ private fun downloadFile(url: String, destination: File, onProgress: (Long, Long
     throw IllegalStateException("دریافت پس از چند تلاش ناموفق بود: ${lastError?.localizedMessage ?: "خطای شبکه"}", lastError)
 }
 
+
+
+/**
+ * Timeline-based PCM mixer. The original player audio and generated Persian dub
+ * are written at their elapsed-time offsets, so they overlap instead of being
+ * concatenated. Output is mono 16 kHz PCM WAV.
+ */
+private class OfflineMixRecorder(private val file: File) {
+    private val lock = Any()
+    private val random = java.io.RandomAccessFile(file, "rw")
+    private val startedAtNs = SystemClock.elapsedRealtimeNanos()
+    private var maxFrames = 0L
+    private var closed = false
+    private val outputRate = 16000
+    init {
+        file.parentFile?.mkdirs()
+        random.setLength(0)
+        random.write(ByteArray(44))
+    }
+
+    fun write(input: FloatArray, sampleRate: Int, isDub: Boolean, gain: Float) {
+        if (input.isEmpty()) return
+        val pcm = ShortArray(input.size) { i ->
+            (input[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+        }
+        write(pcm, sampleRate, isDub, gain)
+    }
+
+    fun write(input: ShortArray, sampleRate: Int, isDub: Boolean, gain: Float) {
+        if (input.isEmpty() || sampleRate !in 8000..96000 || gain <= 0f) return
+        val nowFrame = ((SystemClock.elapsedRealtimeNanos() - startedAtNs) * outputRate / 1_000_000_000.0).toLong()
+        val outCount = (input.size.toDouble() * outputRate / sampleRate).toInt().coerceAtLeast(1)
+        val converted = ShortArray(outCount)
+        for (i in 0 until outCount) {
+            val position = i.toDouble() * sampleRate / outputRate
+            val a = position.toInt().coerceIn(0, input.lastIndex)
+            val b = (a + 1).coerceAtMost(input.lastIndex)
+            val f = (position - a).toFloat()
+            converted[i] = (input[a] + (input[b] - input[a]) * f).toInt().toShort()
+        }
+        synchronized(lock) {
+            if (closed) return
+            val offset = 44L + nowFrame * 2L
+            random.seek(offset)
+            for (sample in converted) {
+                val old = if (random.filePointer + 2 <= random.length()) {
+                    val lo = random.read()
+                    val hi = random.read()
+                    ((hi shl 8) or lo).toShort().toInt()
+                } else 0
+                val added = (sample.toFloat() * gain).toInt()
+                val mixed = (old + added).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                random.write(mixed and 0xff)
+                random.write((mixed ushr 8) and 0xff)
+            }
+            maxFrames = maxOf(maxFrames, nowFrame + converted.size)
+        }
+    }
+
+    fun finish(): File? = synchronized(lock) {
+        if (closed) return@synchronized file.takeIf { it.exists() && it.length() > 44 }
+        closed = true
+        val dataBytes = (maxFrames * 2L).coerceAtMost(0x7ffff000L)
+        random.seek(0)
+        random.writeBytes("RIFF")
+        writeLeInt(random, (36L + dataBytes).toInt())
+        random.writeBytes("WAVE")
+        random.writeBytes("fmt ")
+        writeLeInt(random, 16)
+        writeLeShort(random, 1)
+        writeLeShort(random, 1)
+        writeLeInt(random, outputRate)
+        writeLeInt(random, outputRate * 2)
+        writeLeShort(random, 2)
+        writeLeShort(random, 16)
+        random.writeBytes("data")
+        writeLeInt(random, dataBytes.toInt())
+        random.setLength(44L + dataBytes)
+        random.fd.sync()
+        random.close()
+        file.takeIf { it.exists() && it.length() > 44 }
+    }
+
+    private fun writeLeInt(out: java.io.RandomAccessFile, value: Int) {
+        out.write(value and 0xff); out.write((value ushr 8) and 0xff)
+        out.write((value ushr 16) and 0xff); out.write((value ushr 24) and 0xff)
+    }
+    private fun writeLeShort(out: java.io.RandomAccessFile, value: Int) {
+        out.write(value and 0xff); out.write((value ushr 8) and 0xff)
+    }
+}
 
 private const val GEMINI_KEY_ALIAS = "safa_gemini_api_key_v1"
 private const val GEMINI_PREFS = "safa_gemini_secure"

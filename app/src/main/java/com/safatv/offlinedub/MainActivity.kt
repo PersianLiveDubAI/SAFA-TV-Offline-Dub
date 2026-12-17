@@ -54,6 +54,8 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.Size
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -145,7 +147,7 @@ private fun SafaTvMainApp() {
         // Balanced live-TV buffering: avoid the very long startup delay while retaining
         // enough reserve to absorb short bandwidth drops.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(45_000, 120_000, 8_000, 20_000)
+            .setBufferDurationsMs(20_000, 60_000, 5_000, 12_000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -178,7 +180,19 @@ private fun SafaTvMainApp() {
                 .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(10)))
             .build()
     }
-    DisposableEffect(player) { onDispose { player.release() } }
+    var estimatedBitrate by remember { mutableLongStateOf(0L) }
+    DisposableEffect(player) {
+        val listener = object : AnalyticsListener {
+            override fun onBandwidthEstimate(
+                eventTime: AnalyticsListener.EventTime,
+                totalLoadTimeMs: Int,
+                totalBytesLoaded: Long,
+                bitrateEstimate: Long
+            ) { estimatedBitrate = bitrateEstimate.coerceAtLeast(0L) }
+        }
+        player.addAnalyticsListener(listener)
+        onDispose { player.removeAnalyticsListener(listener); player.release() }
+    }
     val scope = rememberCoroutineScope()
     var channels by remember { mutableStateOf(listOf<TvChannel>()) }
     var sources by remember { mutableStateOf(listOf<String>()) }
@@ -205,10 +219,11 @@ private fun SafaTvMainApp() {
         currentQuality = quality
         val builder = player.trackSelectionParameters.buildUpon()
         when (quality) {
-            "1080p" -> builder.setMaxVideoSize(1920, 1080)
-            "720p" -> builder.setMaxVideoSize(1280, 720)
-            "360p" -> builder.setMaxVideoSize(640, 360)
-            else -> builder.clearVideoSizeConstraints()
+            "1080p" -> builder.setMaxVideoSize(1920, 1080).setMaxVideoBitrate(4_000_000)
+            "720p" -> builder.setMaxVideoSize(1280, 720).setMaxVideoBitrate(2_000_000)
+            "360p" -> builder.setMaxVideoSize(640, 360).setMaxVideoBitrate(900_000)
+            "کم‌مصرف" -> builder.setMaxVideoSize(854, 480).setMaxVideoBitrate(650_000)
+            else -> builder.clearVideoSizeConstraints().setMaxVideoBitrate(Int.MAX_VALUE)
         }
         player.trackSelectionParameters = builder.build()
         channels.getOrNull(selected)?.let { channel ->
@@ -263,9 +278,12 @@ private fun SafaTvMainApp() {
     BackHandler(enabled = tab) { tab = false }
 
     fun addChannels(items: List<TvChannel>, source: String) {
-        channels = channels + items.map { it.copy(source = source, category = selectedCategory) }
+        // The channel pane represents one active playlist at a time. Saved playlist
+        // definitions remain in preferences, so switching folders never deletes them.
+        channels = items.map { it.copy(source = source, category = selectedCategory) }
+        selected = -1
         if (source !in sources) sources = sources + source
-        status = "${items.size} شبکه اضافه شد."
+        status = "${items.size} شبکه بارگذاری شد."
     }
 
     fun askToSavePlaylist(address: String, items: List<TvChannel>, suggestedName: String) {
@@ -402,7 +420,7 @@ private fun SafaTvMainApp() {
                                     )
                                 }
                                 DropdownMenu(expanded = qualityMenuExpanded, onDismissRequest = { qualityMenuExpanded = false }) {
-                                    listOf("خودکار", "1080p", "720p", "360p").forEach { quality ->
+                                    listOf("خودکار", "کم‌مصرف", "1080p", "720p", "360p").forEach { quality ->
                                         DropdownMenuItem(text = { Text(quality) }, onClick = { setChannelQuality(quality); qualityMenuExpanded = false })
                                     }
                                 }
@@ -494,18 +512,18 @@ private fun SafaTvMainApp() {
                                                 setChannelQuality(channelQuality[c.streamUrl] ?: "خودکار")
                                                 try { player.setMediaItem(MediaItem.fromUri(c.streamUrl)); player.prepare(); player.playWhenReady=true }
                                                 catch (_: Exception) { status="نشانی این شبکه معتبر نیست." }
-                                            }.padding(horizontal=3.dp, vertical=1.dp), verticalAlignment=Alignment.CenterVertically) {
-                                            Box(Modifier.size(30.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Color(0xFFFFD76A), Color(0xFF6C43A5)))), contentAlignment=Alignment.Center) {
+                                            }.padding(horizontal=5.dp, vertical=3.dp), verticalAlignment=Alignment.CenterVertically) {
+                                            Box(Modifier.size(42.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Color(0xFFFFD76A), Color(0xFF6C43A5)))), contentAlignment=Alignment.Center) {
                                                 if (!c.logoUrl.isNullOrBlank()) {
                                                     AsyncImage(model=c.logoUrl, contentDescription=c.name, modifier=Modifier.fillMaxSize().clip(CircleShape))
-                                                } else Icon(Icons.Default.Tv, null, tint=Gold, modifier=Modifier.size(19.dp))
+                                                } else Icon(Icons.Default.Tv, null, tint=Gold, modifier=Modifier.size(25.dp))
                                             }
                                             Spacer(Modifier.width(6.dp))
                                             Text(c.name, color=Pale, fontSize=11.sp, maxLines=1)
                                         }
                                     }
                                 }
-                                Text(status, color=Muted, fontSize=13.sp, maxLines=2)
+                                Text("${channels.size} شبکه در فهرست", color=Muted, fontSize=11.sp, maxLines=1)
                             }
                             Column(Modifier.weight(0.775f).fillMaxHeight(), verticalArrangement=Arrangement.spacedBy(0.dp)) {
                                 Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(24.dp))
@@ -538,6 +556,15 @@ private fun SafaTvMainApp() {
                                             change.consume()
                                         }
                                     }) { }
+                                    Text(
+                                        text = if (estimatedBitrate > 0) "${(estimatedBitrate / 1000L).coerceAtLeast(1)} kb/s" else "-- kb/s",
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier.align(Alignment.TopStart).padding(7.dp)
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(Color(0x99000000))
+                                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                                    )
                                     if (showSubtitles && (geminiEnabled || offlineDub) && geminiCaption.isNotBlank()) {
                                         Text(
                                             text = geminiCaption,
@@ -593,7 +620,7 @@ private fun SafaTvMainApp() {
                                             expanded = qualityMenuExpanded,
                                             onDismissRequest = { qualityMenuExpanded = false }
                                         ) {
-                                            listOf("خودکار", "1080p", "720p", "360p").forEach { quality ->
+                                            listOf("خودکار", "کم‌مصرف", "1080p", "720p", "360p").forEach { quality ->
                                                 DropdownMenuItem(
                                                     text = { Text(quality) },
                                                     onClick = {
@@ -677,7 +704,7 @@ private fun VideoQualityControl(
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
         ) { Text("کیفیت $currentQuality", fontSize = 10.sp) }
         DropdownMenu(expanded = expanded, onDismissRequest = { onExpandedChange(false) }) {
-            listOf("خودکار", "1080p", "720p", "360p").forEach { quality ->
+            listOf("خودکار", "کم‌مصرف", "1080p", "720p", "360p").forEach { quality ->
                 DropdownMenuItem(
                     text = { Text(quality) },
                     onClick = { onSelect(quality); onExpandedChange(false) }
