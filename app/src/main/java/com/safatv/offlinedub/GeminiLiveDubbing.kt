@@ -53,7 +53,7 @@ class GeminiLiveDubbing(
     @Volatile private var socket: WebSocket? = null
     @Volatile private var activeTrack: AudioTrack? = null
     private val inputQueue = ArrayBlockingQueue<ShortArray>(36)
-    private val outputQueue = ArrayBlockingQueue<ByteArray>(60)
+    private val outputQueue = ArrayBlockingQueue<ByteArray>(16)
 
     private val inputWorker = Thread({ sendInputLoop() }, "Safa-LiveTranslate-Input").apply {
         isDaemon = true
@@ -76,6 +76,13 @@ class GeminiLiveDubbing(
             override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
                 val setup = JSONObject().put("setup", JSONObject()
                     .put("model", MODEL)
+                    .put("systemInstruction", JSONObject().put("parts", JSONArray().put(
+                        JSONObject().put("text",
+                            "Translate every incoming spoken sentence into natural, fluent Persian. " +
+                            "Preserve the complete meaning, names and numbers. Do not summarize, " +
+                            "add commentary, or insert unnecessary pauses. Use a clear, steady, " +
+                            "conversational speaking pace.")
+                    )))
                     .put("inputAudioTranscription", JSONObject())
                     .put("outputAudioTranscription", JSONObject())
                     .put("generationConfig", JSONObject()
@@ -274,7 +281,7 @@ class GeminiLiveDubbing(
                 .build())
             // Keep a short hardware queue: a one-second AudioTrack buffer makes live
             // translation noticeably late even when the network is fast.
-            .setBufferSizeInBytes(maxOf(minBuffer, OUTPUT_RATE * 3 / 2))
+            .setBufferSizeInBytes(maxOf(minBuffer, OUTPUT_RATE / 2))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         check(track.state == AudioTrack.STATE_INITIALIZED) { "ساخت خروجی صدای دوبله ناموفق بود." }

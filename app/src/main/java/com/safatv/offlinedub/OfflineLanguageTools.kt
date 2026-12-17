@@ -88,6 +88,10 @@ fun OfflineLanguageTools(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val offlineSpeechPlayer = remember { OfflineSpeechPlayer() }
+    DisposableEffect(offlineSpeechPlayer) {
+        onDispose { offlineSpeechPlayer.release() }
+    }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val languages = remember {
         listOf(
@@ -339,43 +343,18 @@ fun OfflineLanguageTools(
         rec to voice
     }
 
-    suspend fun speakPersian(text: String) = withContext(Dispatchers.Default) {
+    suspend fun generatePersianAudio(text: String): Pair<FloatArray, Int> = withContext(Dispatchers.Default) {
         val engine = tts ?: throw IllegalStateException("مدل صدای فارسی بارگذاری نشده است")
-        val audio = engine.generateWithConfig(text, GenerationConfig(sid = 0, speed = 1.04f, silenceScale = 0.55f))
-        // Trim only long trailing near-silence while preserving a short natural speech tail.
+        val audio = engine.generateWithConfig(text, GenerationConfig(sid = 0, speed = 1.04f, silenceScale = 0.65f))
+        // Remove only long trailing silence; retain a short natural tail.
         val lastAudible = audio.samples.indexOfLast { kotlin.math.abs(it) > 0.004f }
-        val trimmedEnd = if (lastAudible >= 0) minOf(audio.samples.size, lastAudible + audio.sampleRate / 10) else audio.samples.size
-        val playbackSamples = if (trimmedEnd < audio.samples.size) audio.samples.copyOf(trimmedEnd) else audio.samples
-        val format = AudioFormat.Builder()
-            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-            .setSampleRate(audio.sampleRate)
-            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-            .build()
-        val minBuffer = AudioTrack.getMinBufferSize(audio.sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-            .setAudioFormat(format)
-            .setBufferSizeInBytes(maxOf(minBuffer, audio.sampleRate * 3 / 2))
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-        try {
-            track.play()
-            var offset = 0
-            while (offset < playbackSamples.size) {
-                currentCoroutineContext().ensureActive()
-                val written = track.write(playbackSamples, offset, playbackSamples.size - offset, AudioTrack.WRITE_BLOCKING)
-                if (written < 0) throw IllegalStateException("پخش صدای فارسی ناموفق بود: $written")
-                offset += written
-            }
-            while (track.playbackHeadPosition < playbackSamples.size) {
-                currentCoroutineContext().ensureActive()
-                kotlinx.coroutines.delay(80)
-            }
-        } finally {
-            track.pause()
-            track.flush()
-            track.release()
-        }
+        val trimmedEnd = if (lastAudible >= 0) minOf(audio.samples.size, lastAudible + audio.sampleRate / 12) else audio.samples.size
+        (if (trimmedEnd < audio.samples.size) audio.samples.copyOf(trimmedEnd) else audio.samples) to audio.sampleRate
+    }
+
+    suspend fun speakPersian(text: String) {
+        val (samples, rate) = generatePersianAudio(text)
+        offlineSpeechPlayer.play(samples, rate)
     }
 
     suspend fun translateOffline(sourceText: String, language: SpeechLanguage): String {
@@ -450,19 +429,21 @@ fun OfflineLanguageTools(
         listening = true
         status = "شنود صدای داخلی ExoPlayer فعال است؛ ضبط در زمان پردازش متوقف نمی‌شود."
 
-        val audioChunks = Channel<ShortArray>(capacity = 48, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val audioChunks = Channel<ShortArray>(capacity = 24, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         // Keep only a short backlog. A long FIFO made the dub play tens of seconds late
         // on slower phones; dropping the oldest stale phrase keeps output near live playback.
-        val phraseQueue = Channel<FloatArray>(capacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val phraseQueue = Channel<FloatArray>(capacity = 2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val tapListener: (ShortArray) -> Unit = { samples ->
             // Never block ExoPlayer's audio thread. If the CPU falls behind, drop this chunk.
             audioChunks.trySend(samples)
         }
         PlayerAudioTap.addListener(tapListener)
 
-        // ASR and Persian dubbing run in separate workers. Previously TTS playback
-        // blocked Whisper decoding, causing the recognizer to fall behind the live stream.
-        val recognizedQueue = Channel<String>(capacity = 3, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        // Bounded low-latency stages: ASR, translation/TTS generation, and playback
+        // run independently so the next sentence can be prepared while the current one plays.
+        val recognizedQueue = Channel<String>(capacity = 2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        data class SpeechSegment(val samples: FloatArray, val sampleRate: Int)
+        val speechQueue = Channel<SpeechSegment>(capacity = 2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val recognitionWorker = launch(Dispatchers.Default) {
             for (audio in phraseQueue) {
                 processing = true
@@ -484,11 +465,32 @@ fun OfflineLanguageTools(
         val dubbingWorker = launch(Dispatchers.Default) {
             for (text in recognizedQueue) {
                 try {
-                    translateAndSpeak(text, language)
+                    recognizedText = text
+                    val translated = if (language.translateCode == TranslateLanguage.PERSIAN) text
+                        else translateOffline(text, language)
+                    translatedText = translated
+                    onGeminiTranscript(text, translated)
+                    val (samples, rate) = generatePersianAudio(translated)
+                    if (samples.isNotEmpty()) speechQueue.trySend(SpeechSegment(samples, rate))
+                    status = "ترجمه آماده شد؛ صداسازی و پخش در صف کم‌تأخیر انجام می‌شود."
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (e: Exception) {
                     status = "خطای ترجمه یا دوبله آفلاین: ${e.localizedMessage ?: "نامشخص"}"
+                }
+            }
+        }
+        val speechWorker = launch(Dispatchers.IO) {
+            for (segment in speechQueue) {
+                try {
+                    onDubbingPlaybackChange(true)
+                    offlineSpeechPlayer.play(segment.samples, segment.sampleRate)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    status = "خطای پخش دوبله آفلاین: ${e.localizedMessage ?: "نامشخص"}"
+                } finally {
+                    onDubbingPlaybackChange(false)
                 }
             }
         }
@@ -501,8 +503,8 @@ fun OfflineLanguageTools(
         var speechSamples = 0
         var speechSeen = false
         var noiseFloor = 0.0022f
-        val endSilenceSamples = (SAMPLE_RATE * 0.38f).toInt()
-        val maxPhraseSamples = (SAMPLE_RATE * 7.0f).toInt()
+        val endSilenceSamples = (SAMPLE_RATE * 0.28f).toInt()
+        val maxPhraseSamples = (SAMPLE_RATE * 4.8f).toInt()
 
         try {
             while (offlineDub) {
@@ -567,10 +569,14 @@ fun OfflineLanguageTools(
             recognitionWorker.cancel()
             recognizedQueue.close()
             dubbingWorker.cancel()
+            speechQueue.close()
+            speechWorker.cancel()
             withContext(NonCancellable) {
                 recognitionWorker.join()
                 dubbingWorker.join()
+                speechWorker.join()
             }
+            offlineSpeechPlayer.reset()
             listening = false
             processing = false
             try { newRecognizer.release() } catch (_: Exception) { }
@@ -733,7 +739,7 @@ fun OfflineLanguageTools(
         }
         Text("هر کاربر باید کلید API خودش را وارد کند؛ کلید داخل APK قرار ندارد و فقط روی همین دستگاه ذخیره می‌شود.", color = OfflineSoft, fontSize = 11.sp)
         Text("موتورهای دوبله زنده و آفلاین", color = OfflineGold, fontSize = 16.sp)
-        Text("حالت آفلاین: صدای رمزگشایی‌شده شبکه مستقیماً از مسیر صوتی ExoPlayer دریافت می‌شود؛ Whisper گفتار را تشخیص می‌دهد، ML Kit آن را به فارسی ترجمه می‌کند و Piper/Gyro صدای فارسی می‌سازد. دریافت صدا هنگام پردازش ادامه دارد؛ اگر گوشی از پردازش عقب بماند، صف محدود برای جلوگیری از افزایش تأخیر ممکن است قطعه‌ای را حذف کند.", color = OfflineSoft, fontSize = 14.sp)
+        Text("حالت آفلاین: صدای رمزگشایی‌شده شبکه مستقیماً از مسیر صوتی ExoPlayer دریافت می‌شود؛ Whisper گفتار را تشخیص می‌دهد، ML Kit آن را به فارسی ترجمه می‌کند و Piper/Gyro صدای فارسی می‌سازد. تشخیص، ترجمه و آماده‌سازی صدای جمله بعدی هم‌زمان با پخش جمله قبلی انجام می‌شود؛ صف کوتاه برای کنترل تأخیر فعال است.", color = OfflineSoft, fontSize = 14.sp)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             items(languages) { item ->
                 FilterChip(selected = selected == item, onClick = { selected = item }, label = { Text(item.title, fontSize = 14.sp) })
