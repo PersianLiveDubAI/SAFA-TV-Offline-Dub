@@ -44,6 +44,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
@@ -343,9 +344,24 @@ fun OfflineLanguageTools(
         rec to voice
     }
 
+    fun normalizePersianSpeechText(input: String): String {
+        return input
+            .replace('ي', 'ی')
+            .replace('ى', 'ی')
+            .replace('ك', 'ک')
+            .replace(Regex("[\\u200B\\u200C\\u200D\\uFEFF]"), " ")
+            .replace(Regex("[\\t\\r\\n]+"), " ")
+            .replace(Regex("\\s+([،؛؟.!])"), "$1")
+            .replace(Regex("([،؛؟.!]){2,}"), "$1")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+    }
+
     suspend fun generatePersianAudio(text: String): Pair<FloatArray, Int> = withContext(Dispatchers.Default) {
         val engine = tts ?: throw IllegalStateException("مدل صدای فارسی بارگذاری نشده است")
-        val audio = engine.generateWithConfig(text, GenerationConfig(sid = 0, speed = 1.04f, silenceScale = 0.65f))
+        val cleanText = normalizePersianSpeechText(text)
+        if (cleanText.isBlank()) return@withContext FloatArray(0) to SAMPLE_RATE
+        val audio = engine.generateWithConfig(cleanText, GenerationConfig(sid = 0, speed = 1.0f, silenceScale = 0.45f))
         // Remove only long trailing silence; retain a short natural tail.
         val lastAudible = audio.samples.indexOfLast { kotlin.math.abs(it) > 0.004f }
         val trimmedEnd = if (lastAudible >= 0) minOf(audio.samples.size, lastAudible + audio.sampleRate / 12) else audio.samples.size
@@ -443,7 +459,7 @@ fun OfflineLanguageTools(
         // run independently so the next sentence can be prepared while the current one plays.
         val recognizedQueue = Channel<String>(capacity = 2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         data class SpeechSegment(val samples: FloatArray, val sampleRate: Int)
-        val speechQueue = Channel<SpeechSegment>(capacity = 2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val speechQueue = Channel<SpeechSegment>(capacity = 3, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val recognitionWorker = launch(Dispatchers.Default) {
             for (audio in phraseQueue) {
                 processing = true
@@ -503,7 +519,7 @@ fun OfflineLanguageTools(
         var speechSamples = 0
         var speechSeen = false
         var noiseFloor = 0.0022f
-        val endSilenceSamples = (SAMPLE_RATE * 0.28f).toInt()
+        val endSilenceSamples = (SAMPLE_RATE * 0.38f).toInt()
         val maxPhraseSamples = (SAMPLE_RATE * 4.8f).toInt()
 
         try {
@@ -660,10 +676,15 @@ fun OfflineLanguageTools(
             onOfflineDubChange(false)
             return@LaunchedEffect
         }
-        loopJob?.cancel()
+        // Wait for the previous native Sherpa session to release its handles
+        // before opening another one (for example after quickly changing language).
+        loopJob?.cancelAndJoin()
         loopJob = scope.launch(Dispatchers.IO) {
-            try { startOfflineLoop(selected) }
-            catch (e: Exception) {
+            try {
+                startOfflineLoop(selected)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
                 status = "خطای موتور آفلاین: ${e.localizedMessage ?: "نامشخص"}"
                 onOfflineDubChange(false)
             }
