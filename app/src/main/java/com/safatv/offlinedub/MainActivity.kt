@@ -58,6 +58,7 @@ import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -139,7 +140,7 @@ private fun ActivationScreen(onActivated: () -> Unit) {
 @Composable
 private fun SafaTvMainApp() {
     val context = LocalContext.current
-    val pcmTapProcessor = remember { PlayerPcmTapProcessor() }
+    val pcmTapProcessor = remember { TeeAudioProcessor(PlayerAudioTapAudioBufferSink()) }
     val player = remember {
         // Balanced live-TV buffering: avoid the very long startup delay while retaining
         // enough reserve to absorb short bandwidth drops.
@@ -160,7 +161,13 @@ private fun SafaTvMainApp() {
                 enableAudioOutputPlaybackParams: Boolean
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(false) // Prefer the widely compatible PCM 16-bit output path; keep source channels/rate unchanged.
+                    // Prefer 32-bit float output when the decoder/device path supports it.
+                    // Keep playback-rate handling in ExoPlayer rather than device-dependent
+                    // AudioTrack playback parameters; normal playback remains 1.0x.
+                    .setEnableFloatOutput(true)
+                    .setEnableAudioOutputPlaybackParameters(false)
+                    // TeeAudioProcessor is Media3's pass-through tap: it observes PCM for
+                    // dubbing while forwarding the original samples unchanged to AudioTrack.
                     .setAudioProcessors(arrayOf(pcmTapProcessor))
                     .build()
             }

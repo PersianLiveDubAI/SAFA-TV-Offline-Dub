@@ -3,6 +3,7 @@ package com.safatv.offlinedub
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ArrayBlockingQueue
@@ -128,41 +129,26 @@ object PlayerAudioTap {
     }
 }
 
+/**
+ * Receives a read-only copy of PCM from Media3's TeeAudioProcessor.
+ * The tee processor itself forwards the original PCM unchanged to the audio sink.
+ * This adapter only sends a separate copy to the asynchronous dubbing observer.
+ */
 @UnstableApi
-class PlayerPcmTapProcessor : AudioProcessor {
-    private var inputFormat = AudioProcessor.AudioFormat.NOT_SET
-    private var outputBuffer: ByteBuffer = AudioProcessor.EMPTY_BUFFER
-    private var ended = false
+class PlayerAudioTapAudioBufferSink : TeeAudioProcessor.AudioBufferSink {
+    @Volatile private var sampleRateHz: Int = 0
+    @Volatile private var channelCount: Int = 0
+    @Volatile private var pcmEncoding: Int = C.ENCODING_INVALID
 
-    override fun configure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        inputFormat = inputAudioFormat
-        return inputAudioFormat
+    override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
+        this.sampleRateHz = sampleRateHz
+        this.channelCount = channelCount
+        this.pcmEncoding = encoding
     }
 
-    override fun isActive(): Boolean = inputFormat != AudioProcessor.AudioFormat.NOT_SET &&
-        inputFormat.sampleRate > 0 && inputFormat.channelCount > 0 &&
-        (inputFormat.encoding == C.ENCODING_PCM_16BIT || inputFormat.encoding == C.ENCODING_PCM_FLOAT)
-
-    override fun queueInput(inputBuffer: ByteBuffer) {
-        if (!inputBuffer.hasRemaining()) return
-        if (PlayerAudioTap.hasListeners()) {
-            PlayerAudioTap.enqueuePcm(inputBuffer, inputFormat.sampleRate, inputFormat.channelCount, inputFormat.encoding)
+    override fun handleBuffer(buffer: ByteBuffer) {
+        if (sampleRateHz > 0 && channelCount > 0) {
+            PlayerAudioTap.enqueuePcm(buffer, sampleRateHz, channelCount, pcmEncoding)
         }
-        // Zero-copy pass-through: avoid allocating/copying a new direct buffer on
-        // ExoPlayer's real-time audio thread. The slice has independent position/limit
-        // while preserving the original decoded PCM bytes for the downstream AudioSink.
-        outputBuffer = inputBuffer.slice().order(inputBuffer.order())
-        inputBuffer.position(inputBuffer.limit())
     }
-
-    override fun getOutput(): ByteBuffer {
-        val result = outputBuffer
-        outputBuffer = AudioProcessor.EMPTY_BUFFER
-        return result
-    }
-
-    override fun queueEndOfStream() { ended = true }
-    override fun isEnded(): Boolean = ended && !outputBuffer.hasRemaining()
-    override fun flush() { outputBuffer = AudioProcessor.EMPTY_BUFFER; ended = false }
-    override fun reset() { flush(); inputFormat = AudioProcessor.AudioFormat.NOT_SET }
 }
