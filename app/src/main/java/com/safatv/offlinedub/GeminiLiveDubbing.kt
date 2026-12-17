@@ -69,8 +69,11 @@ class GeminiLiveDubbing(
         check(!closed.get()) { "نشست دوبله بسته شده است." }
         onStatus("در حال اتصال به موتور ترجمه زنده Gemini…")
         val ready = CompletableDeferred<Unit>()
+        // OkHttp's Request URL must use https; newWebSocket() performs the
+        // HTTP -> WebSocket upgrade internally. Passing wss to HttpUrl causes
+        // "unexpected scheme: wss" before any network request is made.
         val url = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-            .toHttpUrl().newBuilder().scheme("wss").addQueryParameter("key", apiKey).build()
+            .toHttpUrl().newBuilder().addQueryParameter("key", apiKey).build()
         val request = Request.Builder().url(url).build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
@@ -89,10 +92,7 @@ class GeminiLiveDubbing(
                         .put("responseModalities", JSONArray().put("AUDIO"))
                         .put("translationConfig", JSONObject()
                             .put("targetLanguageCode", "fa")
-                            .put("echoTargetLanguage", false))
-                        .put("speechConfig", JSONObject()
-                            .put("voiceConfig", JSONObject()
-                                .put("prebuiltVoiceConfig", JSONObject().put("voiceName", "Kore"))))))
+                            .put("echoTargetLanguage", false))))
                 if (!webSocket.send(setup.toString())) {
                     ready.completeExceptionally(IOException("ارسال تنظیمات نشست Gemini ناموفق بود."))
                 }

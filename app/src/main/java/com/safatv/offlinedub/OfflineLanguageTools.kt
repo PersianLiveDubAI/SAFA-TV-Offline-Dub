@@ -90,9 +90,6 @@ fun OfflineLanguageTools(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val offlineSpeechPlayer = remember { OfflineSpeechPlayer() }
-    DisposableEffect(offlineSpeechPlayer) {
-        onDispose { offlineSpeechPlayer.release() }
-    }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val languages = remember {
         listOf(
@@ -282,15 +279,30 @@ fun OfflineLanguageTools(
 
     fun stopEngines() {
         // The loop owns and releases its native Sherpa handles in its finally block.
-        // Releasing them here could race the recognition worker while it is decoding.
-        loopJob?.cancel()
-        loopJob = null
+        // Keep the Job reference until completion so disposal can wait before releasing
+        // AudioTrack; clearing it here used to create a release-vs-write race.
+        val running = loopJob
+        running?.cancel()
+        if (running != null) {
+            running.invokeOnCompletion {
+                if (loopJob === running) loopJob = null
+            }
+        }
         listening = false
     }
 
     DisposableEffect(context) {
         onDispose {
-            stopEngines()
+            val runningLoop = loopJob
+            runningLoop?.cancel()
+            if (runningLoop != null) {
+                // AudioTrack must not be released while the IO worker is inside write().
+                runningLoop.invokeOnCompletion { offlineSpeechPlayer.release() }
+            } else {
+                offlineSpeechPlayer.release()
+            }
+            PlayerAudioTap.removeListener(liveAudioListener)
+            liveSessionRef.getAndSet(null)?.close()
             translatorCache.values.forEach { runCatching { it.close() } }
             translatorCache.clear()
             verifiedTranslationLanguages.clear()
@@ -317,7 +329,10 @@ fun OfflineLanguageTools(
                         task = "transcribe"
                     ),
                     tokens = File(w, "base-tokens.txt").absolutePath,
-                    numThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4),
+                    // Whisper Base is memory-intensive on entry-level Android devices.
+                    // A single inference thread lowers native peak memory and avoids
+                    // starving ExoPlayer/audio playback; allow two on larger devices.
+                    numThreads = if ((context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).memoryClass <= 256) 1 else 2,
                     provider = "cpu",
                     modelType = "whisper"
                 )
@@ -349,7 +364,10 @@ fun OfflineLanguageTools(
             .replace('ي', 'ی')
             .replace('ى', 'ی')
             .replace('ك', 'ک')
-            .replace(Regex("[\\u200B\\u200C\\u200D\\uFEFF]"), " ")
+            // Keep U+200C (Persian half-space): replacing it with a normal
+            // space changes compound words and can alter Piper pronunciation.
+            .replace(Regex("[\\u0640\\u064B-\\u065F\\u0670\\u06D6-\\u06ED]"), "")
+            .replace(Regex("[\\u200B\\u200D\\uFEFF]"), "")
             .replace(Regex("[\\t\\r\\n]+"), " ")
             .replace(Regex("\\s+([،؛؟.!])"), "$1")
             .replace(Regex("([،؛؟.!]){2,}"), "$1")
@@ -523,7 +541,7 @@ fun OfflineLanguageTools(
         val maxPhraseSamples = (SAMPLE_RATE * 4.8f).toInt()
 
         try {
-            while (offlineDub) {
+            while (true) {
                 currentCoroutineContext().ensureActive()
                 val chunk = audioChunks.receive()
                 if (chunk.isEmpty()) continue
