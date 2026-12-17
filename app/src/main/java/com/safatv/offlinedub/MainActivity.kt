@@ -165,7 +165,6 @@ private fun SafaTvMainApp() {
                     // Keep playback-rate handling in ExoPlayer rather than device-dependent
                     // AudioTrack playback parameters; normal playback remains 1.0x.
                     .setEnableFloatOutput(true)
-                    .setEnableAudioOutputPlaybackParameters(false)
                     // TeeAudioProcessor is Media3's pass-through tap: it observes PCM for
                     // dubbing while forwarding the original samples unchanged to AudioTrack.
                     .setAudioProcessors(arrayOf(pcmTapProcessor))
