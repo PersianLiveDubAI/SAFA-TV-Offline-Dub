@@ -614,8 +614,10 @@ private fun SafaTvMainApp() {
                 }
             }
         }
-        if (tab) {
-            Box(Modifier.fillMaxSize()) {
+        // Keep ToolsPanel composed while hidden. OfflineLanguageTools owns the
+        // offline dubbing coroutine and audio listener; removing this composable when
+        // leaving Tools cancelled the loop and stopped dubbing on the main screen.
+        Box(Modifier.then(if (tab) Modifier.fillMaxSize() else Modifier.size(0.dp))) {
                 ToolsPanel(offlineDub, {offlineDub=it; if (it) geminiEnabled=false},
                     modifier=Modifier.fillMaxSize(),
                     onBack={tab=false}, onPickFile={filePicker.launch(arrayOf("*/*"))},
@@ -645,7 +647,6 @@ private fun SafaTvMainApp() {
                         if (source.isNotBlank()) geminiSourceCaption = source
                         if (translated.isNotBlank()) geminiCaption = translated
                     })
-            }
         }
         if (showSaveDialog) {
             AlertDialog(onDismissRequest={ showSaveDialog=false },
