@@ -3,6 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val geminiProxyUrl = providers.gradleProperty("GEMINI_PROXY_URL").orElse("").get()
+val geminiProxyToken = providers.gradleProperty("GEMINI_PROXY_TOKEN").orElse("").get()
+fun quotedBuildConfig(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
 android {
     namespace = "com.safatv.offlinedub"
     compileSdk = 35
@@ -10,10 +14,12 @@ android {
         applicationId = "com.safatv.offlinedub"
         minSdk = 24
         targetSdk = 35
-        versionCode = 67
-        versionName = "0.8.45"
+        versionCode = 69
+        versionName = "0.8.47"
+        buildConfigField("String", "GEMINI_PROXY_URL", quotedBuildConfig(geminiProxyUrl))
+        buildConfigField("String", "GEMINI_PROXY_TOKEN", quotedBuildConfig(geminiProxyToken))
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
