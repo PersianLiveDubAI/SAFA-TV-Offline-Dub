@@ -1,43 +1,37 @@
-# SAFA TV Offline Dub 0.8.24
+# SAFA TV — Gemini Live relay (Cloudflare Worker)
 
-Android IPTV player with online live Persian translation/dubbing and offline Persian dubbing.
+This Worker forwards a WebSocket session to Google's Gemini Live API. It does **not** bypass Google account/API eligibility, quotas, billing, or country/network restrictions. Cloudflare may be reachable on networks where direct Google access is blocked, but this is not guaranteed.
 
-## Online live dubbing
+## Deploy (in your own Cloudflare account)
 
-The online path now uses the Gemini Live Translation WebSocket API (`gemini-4-live-translate`) instead of waiting for two sequential HTTP operations for every phrase.
+Requirements: Node.js 20+ and a Cloudflare account with Workers enabled.
 
-- ExoPlayer audio is tapped as mono PCM16 at 16 kHz.
-- Audio is sent continuously in 100 ms packets over a persistent WebSocket.
-- Gemini Live Translate produces Persian translated audio as 24 kHz PCM chunks.
-- The returned audio is played continuously through a dedicated Android `AudioTrack`.
-- Input and output queues are bounded; old audio is discarded if the phone or network falls behind, rather than allowing a long stale backlog.
-- Input and output transcripts are forwarded to the existing caption UI.
+```bash
+npm install
+npx wrangler login
+# Generate a strong random value locally (do not paste it into chat or commit it):
+# Linux/macOS: openssl rand -hex 32
+npx wrangler secret put SAFA_PROXY_TOKEN
+npx wrangler deploy
+```
 
-The online translation target is Persian (`fa`). The selected preset voice is Kore. A Gemini API key with access to `gemini-4-live-translate` is required. API quota, account eligibility, network quality, and Google's service response time still affect performance.
+Copy the `https://<worker-name>.<your-subdomain>.workers.dev` URL shown by Wrangler and append `/gemini-live`.
 
-## Original channel audio
+## Build the Android APK with the relay enabled
 
-The original ExoPlayer audio is passed through unchanged by the PCM tap. While dubbing is active, the player is ducked to 42% of the selected source volume so the original remains audible beneath the Persian dub. The original-channel volume and Persian dubbing volume have separate controls.
+From the Android project root (`SAFA-TV-Offline-Dub`):
 
-## Offline dubbing
+```bash
+gradle --no-daemon assembleDebug \
+  -PGEMINI_PROXY_URL=https://<worker-name>.<your-subdomain>.workers.dev/gemini-live \
+  -PGEMINI_PROXY_TOKEN=<the-same-token-you-entered-for-Wrangler>
+```
 
-- Multilingual Whisper Tiny int8 is used for local speech recognition to reduce CPU and memory load compared with Whisper Base.
-- Google ML Kit on-device translation remains the offline translation engine; its language model must be downloaded before use.
-- Piper/Gyro remains the Persian offline TTS engine.
-- Phrase end-silence and maximum phrase duration were reduced to lower the recognition-to-dubbing delay.
+Install `app/build/outputs/apk/debug/app-debug.apk`. Keep the token private and do not publish this APK publicly: a token embedded in an APK can be extracted. The app still needs its own valid Gemini API key in its existing settings; the key is sent to the Worker over TLS and forwarded to Google for authentication/billing.
 
-Whisper Tiny is faster/lighter but can be less accurate than Whisper Base in difficult audio or some languages. Users must download the new Tiny model package after installing this version.
+## Security notes
 
-## Streaming and quality
-
-- The player uses a bounded live-TV buffer and longer network connection/read timeouts for unstable connections.
-- Per-channel quality preferences are saved by stream URL: Auto, 1080p, 720p, and 360p.
-- Quality caps are applied through Media3 track selection. They can only select a rendition that the channel's HLS/DASH stream actually provides. A single-rendition 1080p stream cannot be converted into a true 720p/360p rendition by the player.
-
-## Validation status
-
-This ZIP contains Android source code, not an installable APK. Kotlin source syntax was checked, but this environment did not have Android SDK/Gradle available to run a full Android build. The app has not been tested on a physical phone with a real Gemini API key, real IPTV streams, or offline models. Do not treat this as a fully device-validated release until the APK is built and those tests pass.
-
-## Build
-
-Open the project in Android Studio with JDK 17 and Android SDK 35, then run `assembleDebug`. The GitHub Actions workflow in `.github/workflows/build-apk.yml` can also build a debug APK.
+- Do not commit the Worker secret or put it in a public repository.
+- Use a private APK and rotate `SAFA_PROXY_TOKEN` if it is exposed.
+- Consider Cloudflare rate limiting/WAF rules and usage monitoring.
+- The relay is transport only; Google remains the upstream service and can reject the API key/model/session.
