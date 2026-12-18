@@ -401,7 +401,7 @@ fun OfflineLanguageTools(
         val engine = tts ?: throw IllegalStateException("مدل صدای فارسی بارگذاری نشده است")
         val cleanText = normalizePersianSpeechText(text)
         if (cleanText.isBlank()) return@withContext FloatArray(0) to SAMPLE_RATE
-        val audio = engine.generateWithConfig(cleanText, GenerationConfig(sid = 0, speed = 1.12f, silenceScale = 0.30f))
+        val audio = engine.generateWithConfig(cleanText, GenerationConfig(sid = 0, speed = 0.98f, silenceScale = 0.42f))
         // Remove only long trailing silence; retain a short natural tail.
         val lastAudible = audio.samples.indexOfLast { kotlin.math.abs(it) > 0.004f }
         val trimmedEnd = if (lastAudible >= 0) minOf(audio.samples.size, lastAudible + audio.sampleRate / 12) else audio.samples.size
@@ -488,7 +488,7 @@ fun OfflineLanguageTools(
         val audioChunks = Channel<ShortArray>(capacity = 24, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         // Keep only a short backlog. A long FIFO made the dub play tens of seconds late
         // on slower phones; dropping the oldest stale phrase keeps output near live playback.
-        val phraseQueue = Channel<FloatArray>(capacity = 2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val phraseQueue = Channel<FloatArray>(capacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val tapListener: (ShortArray) -> Unit = { samples ->
             // Never block ExoPlayer's audio thread. If the CPU falls behind, drop this chunk.
             audioChunks.trySend(samples)
@@ -497,10 +497,12 @@ fun OfflineLanguageTools(
 
         // Bounded low-latency stages: ASR, translation/TTS generation, and playback
         // run independently so the next sentence can be prepared while the current one plays.
-        val recognizedQueue = Channel<String>(capacity = 2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val recognizedQueue = Channel<String>(capacity = 6, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         data class SpeechSegment(val samples: FloatArray, val sampleRate: Int)
-        val speechQueue = Channel<SpeechSegment>(capacity = 3, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val speechQueue = Channel<SpeechSegment>(capacity = 6, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val recognitionWorker = launch(Dispatchers.Default) {
+            var lastAcceptedText = ""
+            var lastAcceptedAt = 0L
             for (audio in phraseQueue) {
                 processing = true
                 try {
@@ -509,7 +511,18 @@ fun OfflineLanguageTools(
                         stream.acceptWaveform(audio, SAMPLE_RATE)
                         newRecognizer.decode(stream)
                         val text = newRecognizer.getResult(stream).text.trim()
-                        if (text.isNotBlank()) recognizedQueue.trySend(text)
+                        val normalized = text.lowercase()
+                            .replace(Regex("[\\s\\p{Punct}،؛؟.!]+"), " ").trim()
+                        val now = SystemClock.elapsedRealtime()
+                        // Whisper can hallucinate the same phrase on noisy/near-silent
+                        // segments. Suppress only an identical consecutive result in a
+                        // short window; legitimate repeated dialogue remains possible.
+                        if (text.isNotBlank() &&
+                            !(normalized.isNotBlank() && normalized == lastAcceptedText && now - lastAcceptedAt < 4_000L)) {
+                            lastAcceptedText = normalized
+                            lastAcceptedAt = now
+                            recognizedQueue.trySend(text)
+                        }
                     } finally { stream.release() }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -560,8 +573,8 @@ fun OfflineLanguageTools(
         var speechSamples = 0
         var speechSeen = false
         var noiseFloor = 0.0022f
-        val endSilenceSamples = (SAMPLE_RATE * 0.26f).toInt()
-        val maxPhraseSamples = (SAMPLE_RATE * 3.8f).toInt()
+        val endSilenceSamples = (SAMPLE_RATE * 0.48f).toInt()
+        val maxPhraseSamples = (SAMPLE_RATE * 8.0f).toInt()
 
         try {
             while (true) {
