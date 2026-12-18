@@ -30,7 +30,9 @@ class GeminiLiveDubbing(
     private val apiKey: String,
     private val onStatus: (String) -> Unit,
     private val onTranscript: (String, String) -> Unit = { _, _ -> },
-    initialOutputVolume: Float = 1f
+    initialOutputVolume: Float = 1f,
+    private val proxyUrl: String = BuildConfig.GEMINI_PROXY_URL,
+    private val proxyToken: String = BuildConfig.GEMINI_PROXY_TOKEN
 ) {
     companion object {
         private const val MODEL = "models/gemini-4-live-translate"
@@ -72,9 +74,30 @@ class GeminiLiveDubbing(
         // OkHttp's Request URL must use https; newWebSocket() performs the
         // HTTP -> WebSocket upgrade internally. Passing wss to HttpUrl causes
         // "unexpected scheme: wss" before any network request is made.
-        val url = "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-            .toHttpUrl().newBuilder().addQueryParameter("key", apiKey).build()
-        val request = Request.Builder().url(url).build()
+        val requestBuilder = Request.Builder()
+        val url = if (proxyUrl.isNotBlank()) {
+            check(proxyToken.isNotBlank()) {
+                "توکن اتصال Cloudflare تنظیم نشده است؛ GEMINI_PROXY_TOKEN را هنگام ساخت APK وارد کنید."
+            }
+            val configuredUrl = proxyUrl.trim().trimEnd('/')
+            val endpoint = if (configuredUrl.endsWith("/gemini-live")) {
+                configuredUrl
+            } else {
+                "$configuredUrl/gemini-live"
+            }
+            val workerUrl = endpoint.toHttpUrl().newBuilder()
+                .scheme("https")
+                .build()
+            requestBuilder
+                .addHeader("X-Safa-Proxy-Token", proxyToken)
+                .addHeader("X-Goog-Api-Key", apiKey)
+            workerUrl
+        } else {
+            // Direct mode remains available for development when no Worker URL is configured.
+            "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+                .toHttpUrl().newBuilder().addQueryParameter("key", apiKey).build()
+        }
+        val request = requestBuilder.url(url).build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
                 val setup = JSONObject().put("setup", JSONObject()
