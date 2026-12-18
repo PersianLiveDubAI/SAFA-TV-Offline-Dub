@@ -54,8 +54,9 @@ class GeminiLiveDubbing(
     @Volatile private var outputVolume = initialOutputVolume.coerceIn(0f, 1f)
     @Volatile private var socket: WebSocket? = null
     @Volatile private var activeTrack: AudioTrack? = null
-    private val inputQueue = ArrayBlockingQueue<ShortArray>(36)
-    private val outputQueue = ArrayBlockingQueue<ByteArray>(16)
+    // Bounded queues favor current live speech over delayed audio from an earlier scene.
+    private val inputQueue = ArrayBlockingQueue<ShortArray>(18)
+    private val outputQueue = ArrayBlockingQueue<ByteArray>(8)
 
     private val inputWorker = Thread({ sendInputLoop() }, "Safa-LiveTranslate-Input").apply {
         isDaemon = true
@@ -104,10 +105,14 @@ class GeminiLiveDubbing(
                     .put("model", MODEL)
                     .put("systemInstruction", JSONObject().put("parts", JSONArray().put(
                         JSONObject().put("text",
-                            "Translate every incoming spoken sentence into natural, fluent Persian. " +
-                            "Preserve the complete meaning, names and numbers. Do not summarize, " +
-                            "add commentary, or insert unnecessary pauses. Use a clear, steady, " +
-                            "conversational speaking pace.")
+                            "You are a professional live Persian dubbing translator. Translate the speaker's " +
+                            "meaning into idiomatic, natural spoken Iranian Persian, not word-for-word Persian. " +
+                            "Preserve all facts, intent, names, numbers, negation, emotion and speaker turns. " +
+                            "Do not summarize, omit clauses, invent details, explain, or add commentary. " +
+                            "Avoid repeating words or sentences unless the speaker genuinely repeats them. " +
+                            "Use concise, fluent spoken phrasing that is easy to say aloud, with natural Persian " +
+                            "word order and minimal filler. Keep the translation synchronized by completing " +
+                            "short utterances promptly; do not wait for long paragraphs.")
                     )))
                     .put("inputAudioTranscription", JSONObject())
                     .put("outputAudioTranscription", JSONObject())

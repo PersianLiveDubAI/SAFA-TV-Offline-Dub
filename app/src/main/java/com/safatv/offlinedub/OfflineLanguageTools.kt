@@ -76,6 +76,58 @@ private const val SAMPLE_RATE = 16000
 private const val WHISPER_DIR = "safa-whisper-base-multilingual"
 private const val PERSIAN_TTS_DIR = "vits-piper-fa_IR-gyro-medium"
 
+
+/**
+ * Cleans repeated words caused by adjacent Whisper/VAD segments.
+ * Only removes a multi-token overlap or a near-identical repeated segment;
+ * a single repeated word is preserved because it may be legitimate dialogue.
+ */
+private fun removeAdjacentTranscriptRepeat(
+    previous: String,
+    current: String
+): String {
+    fun tokens(value: String): List<String> = value
+        .replace('ي', 'ی')
+        .replace('ك', 'ک')
+        .replace(Regex("[\\u064B-\\u065F\\u0670]"), "")
+        .lowercase()
+        .split(Regex("[^\\p{L}\\p{N}]+"))
+        .filter { it.isNotBlank() }
+
+    val oldTokens = tokens(previous)
+    val newTokens = tokens(current)
+    if (newTokens.isEmpty()) return ""
+
+    // Whisper may return almost the same complete sentence for adjacent clips.
+    if (oldTokens.size >= 4 && newTokens.size >= 4) {
+        val oldSet = oldTokens.toSet()
+        val newSet = newTokens.toSet()
+        val intersection = newSet.count { it in oldSet }
+        val similarity = intersection.toFloat() / newSet.size.coerceAtLeast(1)
+        if (similarity >= 0.88f && newTokens.size <= oldTokens.size + 3) return ""
+    }
+
+    // Remove only a meaningful suffix/prefix overlap (at least two words).
+    val maxOverlap = minOf(oldTokens.size, newTokens.size, 12)
+    var overlap = 0
+    for (count in 2..maxOverlap) {
+        if (oldTokens.takeLast(count) == newTokens.take(count)) overlap = count
+    }
+    if (overlap == 0) return current.trim()
+
+    // Map the token overlap back to the original text without changing the rest.
+    val words = current.trim().split(Regex("\\s+")).toMutableList()
+    var removed = 0
+    var index = 0
+    while (index < words.size && removed < overlap) {
+        val wordTokens = tokens(words[index])
+        if (wordTokens.isNotEmpty()) removed += wordTokens.size
+        index++
+    }
+    val cleaned = words.drop(index).joinToString(" ").trim()
+    return cleaned.ifBlank { "" }
+}
+
 private data class SpeechLanguage(val title: String, val translateCode: String, val whisperCode: String)
 
 @Composable
@@ -397,11 +449,24 @@ fun OfflineLanguageTools(
             .trim()
     }
 
+    /**
+     * Light Persian post-processing for machine translation output.
+     * This intentionally changes typography only, never vocabulary or meaning.
+     */
+    private fun polishPersianTranslation(input: String): String {
+        return normalizePersianSpeechText(input)
+            .replace(Regex("([،؛؟.!])(?:[،؛؟.!])+"), "$1")
+            .replace(Regex("\\s*([،؛؟.!])\\s*"), "$1 ")
+            .replace(Regex("(^|\\s)(می|نمی)\\s+"), "$1$2‌")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
     suspend fun generatePersianAudio(text: String): Pair<FloatArray, Int> = withContext(Dispatchers.Default) {
         val engine = tts ?: throw IllegalStateException("مدل صدای فارسی بارگذاری نشده است")
         val cleanText = normalizePersianSpeechText(text)
         if (cleanText.isBlank()) return@withContext FloatArray(0) to SAMPLE_RATE
-        val audio = engine.generateWithConfig(cleanText, GenerationConfig(sid = 0, speed = 0.98f, silenceScale = 0.42f))
+        val audio = engine.generateWithConfig(cleanText, GenerationConfig(sid = 0, speed = 1.04f, silenceScale = 0.30f))
         // Remove only long trailing silence; retain a short natural tail.
         val lastAudible = audio.samples.indexOfLast { kotlin.math.abs(it) > 0.004f }
         val trimmedEnd = if (lastAudible >= 0) minOf(audio.samples.size, lastAudible + audio.sampleRate / 12) else audio.samples.size
@@ -431,13 +496,14 @@ fun OfflineLanguageTools(
                 .setSourceLanguage(code)
                 .setTargetLanguage(TranslateLanguage.PERSIAN).build())
         }
-        return translator.translate(sourceText).await()
+        val translated = translator.translate(sourceText).await()
+        return polishPersianTranslation(translated)
     }
 
     suspend fun translateAndSpeak(sourceText: String, language: SpeechLanguage) {
         if (sourceText.isBlank()) return
         recognizedText = sourceText
-        val translated = if (language.translateCode == TranslateLanguage.PERSIAN) sourceText
+        val translated = if (language.translateCode == TranslateLanguage.PERSIAN) polishPersianTranslation(sourceText)
             else translateOffline(sourceText, language)
         translatedText = translated
         onGeminiTranscript(sourceText, translated)
@@ -497,9 +563,11 @@ fun OfflineLanguageTools(
 
         // Bounded low-latency stages: ASR, translation/TTS generation, and playback
         // run independently so the next sentence can be prepared while the current one plays.
-        val recognizedQueue = Channel<String>(capacity = 6, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        // A small queue prevents old translated sentences from being dubbed after the live scene has moved on.
+        val recognizedQueue = Channel<String>(capacity = 2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         data class SpeechSegment(val samples: FloatArray, val sampleRate: Int)
-        val speechQueue = Channel<SpeechSegment>(capacity = 6, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        // Keep at most one waiting dub segment; stale speech is worse than a dropped segment on live TV.
+        val speechQueue = Channel<SpeechSegment>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val recognitionWorker = launch(Dispatchers.Default) {
             var lastAcceptedText = ""
             var lastAcceptedAt = 0L
@@ -510,18 +578,30 @@ fun OfflineLanguageTools(
                     try {
                         stream.acceptWaveform(audio, SAMPLE_RATE)
                         newRecognizer.decode(stream)
-                        val text = newRecognizer.getResult(stream).text.trim()
-                        val normalized = text.lowercase()
-                            .replace(Regex("[\\s\\p{Punct}،؛؟.!]+"), " ").trim()
+                        val rawText = newRecognizer.getResult(stream).text.trim()
                         val now = SystemClock.elapsedRealtime()
-                        // Whisper can hallucinate the same phrase on noisy/near-silent
-                        // segments. Suppress only an identical consecutive result in a
-                        // short window; legitimate repeated dialogue remains possible.
-                        if (text.isNotBlank() &&
-                            !(normalized.isNotBlank() && normalized == lastAcceptedText && now - lastAcceptedAt < 4_000L)) {
+                        // Avoid sending near-silent Whisper hallucinations into translation/TTS.
+                        var energySum = 0.0
+                        for (sample in audio) {
+                            val value = sample.toDouble()
+                            energySum += value * value
+                        }
+                        val rms = kotlin.math.sqrt(energySum / audio.size.coerceAtLeast(1)).toFloat()
+                        val cleaned = if (rawText.isNotBlank()) {
+                            removeAdjacentTranscriptRepeat(lastAcceptedText, rawText)
+                        } else ""
+                        val normalized = cleaned
+                            .replace(Regex("[\\s\\p{Punct}،؛؟.!]+"), " ").trim()
+                        val tokenCount = normalized.split(Regex("\\s+")).count { it.isNotBlank() }
+                        val exactRepeat = normalized.isNotBlank() &&
+                            normalized == lastAcceptedText.lowercase()
+                        val tooSoonDuplicate = exactRepeat && now - lastAcceptedAt < 7_000L
+
+                        // Ignore tiny fragments/noise, but preserve short valid utterances when loud.
+                        if (cleaned.isNotBlank() && tokenCount >= 1 && rms >= 0.0018f && !tooSoonDuplicate) {
                             lastAcceptedText = normalized
                             lastAcceptedAt = now
-                            recognizedQueue.trySend(text)
+                            recognizedQueue.trySend(cleaned)
                         }
                     } finally { stream.release() }
                 } catch (cancelled: CancellationException) {
@@ -565,7 +645,7 @@ fun OfflineLanguageTools(
             }
         }
 
-        val phrase = ArrayList<Float>(SAMPLE_RATE * 6)
+        val phrase = ArrayList<Float>(SAMPLE_RATE * 5)
         val preRoll = FloatArray(SAMPLE_RATE * 18 / 100)
         var preWrite = 0
         var preCount = 0
@@ -573,8 +653,9 @@ fun OfflineLanguageTools(
         var speechSamples = 0
         var speechSeen = false
         var noiseFloor = 0.0022f
-        val endSilenceSamples = (SAMPLE_RATE * 0.48f).toInt()
-        val maxPhraseSamples = (SAMPLE_RATE * 8.0f).toInt()
+        // Faster sentence finalization improves conversational turn-taking.
+        val endSilenceSamples = (SAMPLE_RATE * 0.32f).toInt()
+        val maxPhraseSamples = (SAMPLE_RATE * 5.5f).toInt()
 
         try {
             while (true) {
