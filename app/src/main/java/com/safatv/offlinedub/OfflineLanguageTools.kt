@@ -453,7 +453,7 @@ fun OfflineLanguageTools(
      * Light Persian post-processing for machine translation output.
      * This intentionally changes typography only, never vocabulary or meaning.
      */
-    private fun polishPersianTranslation(input: String): String {
+    fun polishPersianTranslation(input: String): String {
         return normalizePersianSpeechText(input)
             .replace(Regex("([،؛؟.!])(?:[،؛؟.!])+"), "$1")
             .replace(Regex("\\s*([،؛؟.!])\\s*"), "$1 ")
