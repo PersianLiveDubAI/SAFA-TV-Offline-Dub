@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * True streaming Persian live translation using Gemini Live Translate.
+ * True streaming Persian live translation using Gemini Live API.
  * Input is 16 kHz mono PCM; output is streamed 24 kHz mono PCM.
  * This replaces the old two-request (ASR/translate + TTS) batch pipeline.
  */
@@ -35,7 +35,7 @@ class GeminiLiveDubbing(
     private val proxyToken: String = BuildConfig.GEMINI_PROXY_TOKEN
 ) {
     companion object {
-        private const val MODEL = "models/gemini-4-live-translate"
+        private const val MODEL = "models/gemini-4-live"
         private const val INPUT_RATE = 16_000
         private const val OUTPUT_RATE = 24_000
         private const val INPUT_CHUNK_SAMPLES = INPUT_RATE / 10 // 100 ms
@@ -107,8 +107,8 @@ class GeminiLiveDubbing(
                     .put("model", MODEL)
                     .put("systemInstruction", JSONObject().put("parts", JSONArray().put(
                         JSONObject().put("text",
-                            "You are a professional live Persian dubbing translator. Translate the speaker's " +
-                            "meaning into idiomatic, natural spoken Iranian Persian, not word-for-word Persian. " +
+                            "You are a professional live speech translator and Persian dubbing voice. " +
+                            "Translate every incoming spoken utterance into idiomatic, natural spoken Iranian Persian. " +
                             "Preserve all facts, intent, names, numbers, negation, emotion and speaker turns. " +
                             "Do not summarize, omit clauses, invent details, explain, or add commentary. " +
                             "Avoid repeating words or sentences unless the speaker genuinely repeats them. " +
@@ -119,10 +119,7 @@ class GeminiLiveDubbing(
                     .put("inputAudioTranscription", JSONObject())
                     .put("outputAudioTranscription", JSONObject())
                     .put("generationConfig", JSONObject()
-                        .put("responseModalities", JSONArray().put("AUDIO"))
-                        .put("translationConfig", JSONObject()
-                            .put("targetLanguageCode", "fa")
-                            .put("echoTargetLanguage", false))))
+                        .put("responseModalities", JSONArray().put("AUDIO"))))
                 if (!webSocket.send(setup.toString())) {
                     ready.completeExceptionally(IOException("ارسال تنظیمات نشست Gemini ناموفق بود."))
                 }
