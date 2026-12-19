@@ -1,22 +1,19 @@
-
 /**
  * SAFA TV - Gemini Live WebSocket Relay
- * Version: 5.8.0
  *
- * Required Cloudflare Secrets:
- *   GEMINI_API_KEY
+ * Required Cloudflare Worker secret:
  *   SAFA_PROXY_TOKEN
  *
- * Android header:
- *   X-Safa-Proxy-Token
+ * The Gemini API key is supplied by the Android app in X-Goog-Api-Key and is
+ * forwarded to Google over TLS. GEMINI_API_KEY may optionally be configured
+ * as a Worker secret for deployments that prefer a server-side key.
  *
  * Routes:
- *   GET /health
- *   GET /gemini-live  (WebSocket)
+ *   GET /health       health/configuration check
+ *   GET /gemini-live  Gemini Live WebSocket relay
  */
 
-const VERSION = "5.8.0";
-
+const VERSION = "5.8.1";
 const GEMINI_LIVE_URL =
   "https://generativelanguage.googleapis.com/ws/" +
   "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
@@ -34,113 +31,90 @@ function json(data, status = 200) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, "") || "/";
 
-    // Health check
-    if (url.pathname === "/health" && request.method === "GET") {
+    // Root and /health both provide a useful diagnostic instead of a confusing
+    // 404 when a user accidentally omits the endpoint path.
+    if ((path === "/" || path === "/health") && request.method === "GET") {
       return json({
         name: "SAFA TV Backend",
         status: "online",
         version: VERSION,
         provider: "Google Gemini",
         service: "Gemini Live WebSocket",
-        models: {
-          text: "gemini-3.8-flash",
-          speech: "gemini-3.8-flash-lite-tts",
-        },
-        secrets: {
-          gemini: Boolean(env.GEMINI_API_KEY),
-          proxy: Boolean(env.SAFA_PROXY_TOKEN),
+        websocketPath: "/gemini-live",
+        authentication: {
+          proxyTokenConfigured: Boolean(env.SAFA_PROXY_TOKEN),
+          geminiKeyMode: env.GEMINI_API_KEY ? "worker-secret" : "provided-by-app",
         },
       });
     }
 
-    // Only Gemini Live route
-    if (url.pathname !== "/gemini-live") {
-      return json({ error: "Not found" }, 404);
+    if (path !== "/gemini-live") {
+      return json({
+        error: "Not found",
+        expectedWebSocketPath: "/gemini-live",
+        healthPath: "/health",
+      }, 404);
     }
 
-    // WebSocket method validation
     if (
       request.method !== "GET" ||
       (request.headers.get("Upgrade") || "").toLowerCase() !== "websocket"
     ) {
-      return new Response("WebSocket upgrade required", {
-        status: 426,
-      });
+      return new Response("WebSocket upgrade required", { status: 426 });
     }
 
-    // Check Cloudflare secrets
     const expectedToken = env.SAFA_PROXY_TOKEN || "";
-    const apiKey = env.GEMINI_API_KEY || "";
-
-    if (!expectedToken || !apiKey) {
-      return json({
-        error: "Cloudflare secrets are not configured",
-        missing: {
-          SAFA_PROXY_TOKEN: !expectedToken,
-          GEMINI_API_KEY: !apiKey,
-        },
-      }, 503);
+    if (!expectedToken) {
+      return json({ error: "Cloudflare secret SAFA_PROXY_TOKEN is not configured" }, 503);
     }
 
-    // Validate Android relay token
-    const suppliedToken =
-      request.headers.get("X-Safa-Proxy-Token") || "";
-
+    const suppliedToken = request.headers.get("X-Safa-Proxy-Token") || "";
     if (suppliedToken !== expectedToken) {
-      return new Response("Unauthorized: invalid SAFA proxy token", {
-        status: 401,
-      });
+      return new Response("Unauthorized: invalid SAFA proxy token", { status: 401 });
+    }
+
+    // The app normally supplies its own key. An optional Worker secret is a
+    // fallback, not a mandatory second key (the previous implementation
+    // incorrectly required GEMINI_API_KEY even though Android sent the key).
+    const apiKey = env.GEMINI_API_KEY || request.headers.get("X-Goog-Api-Key") || "";
+    if (!apiKey) {
+      return json({
+        error: "Gemini API key is missing",
+        hint: "Enter a Gemini API key in SAFA TV, or configure GEMINI_API_KEY as a Worker secret.",
+      }, 401);
     }
 
     try {
-      // Gemini Live WebSocket authentication
       const upstreamUrl = new URL(GEMINI_LIVE_URL);
       upstreamUrl.searchParams.set("key", apiKey);
-
       const upstreamResponse = await fetch(upstreamUrl.toString(), {
         method: "GET",
-        headers: {
-          "Upgrade": "websocket",
-        },
+        headers: { Upgrade: "websocket" },
       });
 
-      // Successful WebSocket handshake
-      if (
-        upstreamResponse.status === 101 &&
-        upstreamResponse.webSocket
-      ) {
+      if (upstreamResponse.status === 101 && upstreamResponse.webSocket) {
         return upstreamResponse;
       }
 
-      // Read Gemini error safely
       const detail = await upstreamResponse.text().catch(() => "");
-
       return new Response(
-        "Gemini WebSocket handshake rejected (" +
-          upstreamResponse.status +
-          ")" +
-          (detail ? ": " + detail.slice(0, 1000) : ""),
+        `Gemini WebSocket handshake rejected (${upstreamResponse.status})` +
+          (detail ? `: ${detail.slice(0, 1200)}` : ""),
         {
           status: 502,
           headers: {
             "content-type": "text/plain; charset=utf-8",
             "cache-control": "no-store",
           },
-        }
+        },
       );
     } catch (error) {
       return new Response(
         "Could not connect to Gemini: " +
-          (error instanceof Error
-            ? error.message
-            : "upstream network error"),
-        {
-          status: 502,
-          headers: {
-            "content-type": "text/plain; charset=utf-8",
-          },
-        }
+          (error instanceof Error ? error.message : "upstream network error"),
+        { status: 502, headers: { "content-type": "text/plain; charset=utf-8" } },
       );
     }
   },
