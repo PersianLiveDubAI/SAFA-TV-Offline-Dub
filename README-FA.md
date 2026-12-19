@@ -10,11 +10,11 @@
 - نسخه Android روی `0.8.47` تنظیم شده است.
 
 ## راه‌اندازی Cloudflare
-1. در پوشه `cloudflare-worker` دستور `npm install` و سپس `npx wrangler login` را اجرا کنید.
+1. در پوشه `cloudflare-worker` دستورهای `npm install` و `npx wrangler login` را اجرا کنید.
 2. مقدار توکن دلخواه و طولانی را با `npx wrangler secret put SAFA_PROXY_TOKEN` در Worker ثبت کنید.
-3. با `npx wrangler deploy` منتشر کنید.
-4. آدرس Worker را با مسیر `/gemini-live` برای `GEMINI_PROXY_URL` استفاده کنید.
-5. همان مقدار توکن را برای `GEMINI_PROXY_TOKEN` در زمان ساخت APK وارد کنید.
+3. با `npx wrangler deploy` منتشر کنید و نشانی `/health` را بررسی کنید.
+4. در GitHub Actions متغیر `GEMINI_PROXY_URL` را با مسیر `/gemini-live` و secret `SAFA_PROXY_TOKEN` را با همان توکن ثبت کنید.
+5. کلید API شخصی Gemini را داخل برنامه وارد کنید؛ Worker آن را از هدر امن دریافت می‌کند و دیگر به secret جداگانه `GEMINI_API_KEY` نیاز ندارد.
 
 ## ساخت با GitHub Actions
 در تنظیمات مخزن، مسیر **Settings → Secrets and variables → Actions** این دو Repository Secret را اضافه کنید:
