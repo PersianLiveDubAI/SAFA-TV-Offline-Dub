@@ -1,50 +1,46 @@
-# SAFA TV Offline Dub 0.8.47
+# SAFA TV — Gemini Live relay (Cloudflare Worker)
 
-Android IPTV player with online live Persian translation/dubbing and offline Persian dubbing.
+این Worker درخواست WebSocket دوبله زنده را به Gemini Live منتقل می‌کند.
 
-## Online live dubbing
+## ۱) انتشار Worker
 
-The online path uses the Gemini Live Translation WebSocket API (`gemini-4-live-translate`). When `GEMINI_PROXY_URL` and `GEMINI_PROXY_TOKEN` are supplied at build time, the Android app connects through the Cloudflare Worker relay; otherwise it uses direct Gemini WebSocket access.
+در پوشه `cloudflare-worker` اجرا کنید:
 
-- ExoPlayer audio is tapped as mono PCM16 at 16 kHz.
-- Audio is sent continuously in 100 ms packets over a persistent WebSocket.
-- Gemini Live Translate produces Persian translated audio as 24 kHz PCM chunks.
-- The returned audio is played continuously through a dedicated Android `AudioTrack`.
-- Input and output queues are bounded; old audio is discarded if the phone or network falls behind, rather than allowing a long stale backlog.
-- Input and output transcripts are forwarded to the existing caption UI.
+```bash
+npm install
+npx wrangler login
+npx wrangler secret put SAFA_PROXY_TOKEN
+npx wrangler deploy
+```
 
-The online translation target is Persian (`fa`). The selected preset voice is Kore. A Gemini API key with access to `gemini-4-live-translate` is required. API quota, account eligibility, network quality, and Google's service response time still affect performance.
+برای `SAFA_PROXY_TOKEN` یک رشته تصادفی طولانی بسازید و همان مقدار را در GitHub Actions secret با همین نام ذخیره کنید. نیازی به تعریف `GEMINI_API_KEY` در Cloudflare نیست؛ برنامه کلید شخصی Gemini را هنگام اتصال با HTTPS به Worker می‌فرستد. اگر ترجیح می‌دهید کلید روی Worker باشد، می‌توانید `npx wrangler secret put GEMINI_API_KEY` را نیز اجرا کنید.
 
-## Original channel audio
+پس از انتشار، این نشانی را در مرورگر باز کنید:
 
-The original ExoPlayer audio is passed through unchanged by the PCM tap. While dubbing is active, the player is ducked to 42% of the selected source volume so the original remains audible beneath the Persian dub. The original-channel volume and Persian dubbing volume have separate controls.
+`https://<worker-name>.<your-subdomain>.workers.dev/health`
 
-## Offline dubbing
+باید JSON با مقدار `status: online` برگردد. مسیر WebSocket دقیقاً این است:
 
-- Multilingual Whisper Base int8 is used for local speech recognition.
-- Google ML Kit on-device translation remains the offline translation engine; its language model must be downloaded before use.
-- Piper/Gyro remains the Persian offline TTS engine.
-- Phrase end-silence and maximum phrase duration were reduced to lower the recognition-to-dubbing delay.
+`https://<worker-name>.<your-subdomain>.workers.dev/gemini-live`
 
-Users must download the Whisper Base model package after installing this version.
+## ۲) تنظیم GitHub برای ساخت APK
 
-## Streaming and quality
+در مخزن GitHub به **Settings → Secrets and variables → Actions** بروید و موارد زیر را ثبت کنید:
 
-- The player uses a bounded live-TV buffer and longer network connection/read timeouts for unstable connections.
-- Per-channel quality preferences are saved by stream URL: Auto, 1080p, 720p, and 360p.
-- Quality caps are applied through Media3 track selection. They can only select a rendition that the channel's HLS/DASH stream actually provides. A single-rendition 1080p stream cannot be converted into a true 720p/360p rendition by the player.
+- Repository variable: `GEMINI_PROXY_URL` = نشانی کامل Worker با `/gemini-live`
+- Repository secret: `SAFA_PROXY_TOKEN` = دقیقاً همان توکنی که در Cloudflare ثبت کردید
 
-## Validation status
+سپس از **Actions → SAFA TV Android Build → Run workflow** ساخت APK را اجرا کنید.
 
-This ZIP contains Android source code, not an installable APK. Kotlin source syntax was checked, but this environment did not have Android SDK/Gradle available to run a full Android build. The app has not been tested on a physical phone with a real Gemini API key, real IPTV streams, or offline models. Do not treat this as a fully device-validated release until the APK is built and those tests pass.
+## ۳) استفاده در برنامه
 
-## Build
+در تنظیمات صفا تی‌وی کلید API شخصی Gemini را وارد و «آزمایش اتصال Gemini» را اجرا کنید. دوبله آنلاین به اینترنت و دسترسی معتبر Gemini Live نیاز دارد. حالت آفلاین برنامه جداگانه باقی می‌ماند و پس از دانلود مدل‌های آفلاین، بدون اینترنت قابل استفاده است.
 
-Open the project in Android Studio with JDK 17 and Android SDK 35, then run `assembleDebug`. The GitHub Actions workflow in `.github/workflows/build-apk.yml` can also build a debug APK.
+## عیب‌یابی
 
+- `404`: آدرس Worker را با مسیر `/gemini-live` در متغیر GitHub ثبت کنید؛ `/health` فقط برای بررسی است.
+- `401`: مقدار `SAFA_PROXY_TOKEN` در Cloudflare و GitHub یکسان نیست یا کلید Gemini وارد نشده است.
+- `502`: پاسخ Gemini را بررسی کنید؛ معمولاً کلید، دسترسی مدل، سهمیه یا محدودیت شبکه مطرح است.
+- `503`: secret با نام دقیق `SAFA_PROXY_TOKEN` در Cloudflare ثبت نشده است.
 
-## Cloudflare Worker relay (optional)
-
-The Worker source is in `cloudflare-worker/`. Deploy it with Wrangler and set the Worker secret `SAFA_PROXY_TOKEN`. Build the APK with Gradle properties `GEMINI_PROXY_URL` (the Worker URL, with or without `/gemini-live`) and `GEMINI_PROXY_TOKEN` (the same value as `SAFA_PROXY_TOKEN`). For GitHub Actions, configure repository secrets with those exact names. The app still requires a valid Gemini API key entered in its settings.
-
-The proxy token is embedded in the APK at build time and can be extracted from a distributed APK. Use this only for private builds, rotate exposed tokens, and apply Cloudflare rate limits. The Worker does not grant Gemini API access or bypass Google quotas/eligibility.
+توکن Proxy داخل APK خصوصی قرار می‌گیرد و قابل استخراج است؛ APK را عمومی منتشر نکنید و در صورت افشا، توکن را عوض کنید. این Worker محدودیت حساب، سهمیه یا دسترسی Gemini را دور نمی‌زند.
