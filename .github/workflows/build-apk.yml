@@ -92,7 +92,7 @@ jobs:
       - name: Build Debug APK
         shell: bash
         env:
-          GEMINI_PROXY_URL: ${{ vars.GEMINI_PROXY_URL }}
+          GEMINI_PROXY_URL: ${{ vars.GEMINI_PROXY_URL || 'https://safa-tv-gemini.reza1400sho1400.workers.dev/gemini-live' }}
           GEMINI_PROXY_TOKEN: ${{ secrets.SAFA_PROXY_TOKEN }}
         run: |
           set -e
