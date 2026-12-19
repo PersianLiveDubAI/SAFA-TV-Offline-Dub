@@ -91,9 +91,6 @@ jobs:
       # ساخت APK با استفاده از Gemini Proxy
       - name: Build Debug APK
         shell: bash
-        env:
-          GEMINI_PROXY_URL: ${{ secrets.GEMINI_PROXY_URL }}
-          GEMINI_PROXY_TOKEN: ${{ secrets.GEMINI_PROXY_TOKEN }}
         run: |
           set -e
 
@@ -101,16 +98,9 @@ jobs:
 
           LOG="$RUNNER_TEMP/safa-gradle-build.log"
 
-          if [ -z "$GEMINI_PROXY_URL" ]; then
-            echo "ERROR: GEMINI_PROXY_URL secret is missing."
-            exit 1
-          fi
-
           set +e
 
           gradle --no-daemon clean assembleDebug --stacktrace \
-            -PGEMINI_PROXY_URL="$GEMINI_PROXY_URL" \
-            -PGEMINI_PROXY_TOKEN="$GEMINI_PROXY_TOKEN" \
             2>&1 | tee "$LOG"
 
           BUILD_STATUS=${PIPESTATUS[0]}
