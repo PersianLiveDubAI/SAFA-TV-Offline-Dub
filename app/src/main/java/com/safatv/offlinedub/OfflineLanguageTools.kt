@@ -98,13 +98,16 @@ private fun removeAdjacentTranscriptRepeat(
     val newTokens = tokens(current)
     if (newTokens.isEmpty()) return ""
 
-    // Whisper may return almost the same complete sentence for adjacent clips.
+    // Whisper can repeat the previous whole window with a few changed words.
+    // Compare ordered token sequences (not sets: sets misclassify reordered speech).
     if (oldTokens.size >= 4 && newTokens.size >= 4) {
-        val oldSet = oldTokens.toSet()
-        val newSet = newTokens.toSet()
-        val intersection = newSet.count { it in oldSet }
-        val similarity = intersection.toFloat() / newSet.size.coerceAtLeast(1)
-        if (similarity >= 0.88f && newTokens.size <= oldTokens.size + 3) return ""
+        val shorter = minOf(oldTokens.size, newTokens.size)
+        val longer = maxOf(oldTokens.size, newTokens.size)
+        var same = 0
+        for (token in newTokens) if (token in oldTokens) same++
+        val overlapRatio = same.toFloat() / newTokens.size.coerceAtLeast(1)
+        val lengthRatio = shorter.toFloat() / longer.coerceAtLeast(1)
+        if (overlapRatio >= 0.90f && lengthRatio >= 0.72f) return ""
     }
 
     // Remove only a meaningful suffix/prefix overlap (at least two words).
@@ -593,12 +596,27 @@ fun OfflineLanguageTools(
                         val normalized = cleaned
                             .replace(Regex("[\\s\\p{Punct}،؛؟.!]+"), " ").trim()
                         val tokenCount = normalized.split(Regex("\\s+")).count { it.isNotBlank() }
-                        val exactRepeat = normalized.isNotBlank() &&
-                            normalized == lastAcceptedText.lowercase()
-                        val tooSoonDuplicate = exactRepeat && now - lastAcceptedAt < 7_000L
+                        val previousNormalized = lastAcceptedText
+                            .replace(Regex("[\\s\\p{Punct}،؛؟.!]+"), " ").trim().lowercase()
+                        val exactRepeat = normalized.isNotBlank() && normalized == previousNormalized
+                        val currentTokens = normalized.split(Regex("\\s+")).filter { it.isNotBlank() }
+                        val previousTokens = previousNormalized.split(Regex("\\s+")).filter { it.isNotBlank() }
+                        val shared = currentTokens.count { it in previousTokens }
+                        val nearRepeat = currentTokens.size >= 3 && previousTokens.size >= 3 &&
+                            shared.toFloat() / currentTokens.size >= 0.90f &&
+                            minOf(currentTokens.size, previousTokens.size).toFloat() /
+                                maxOf(currentTokens.size, previousTokens.size).coerceAtLeast(1) >= 0.72f
+                        val tooSoonDuplicate = (exactRepeat || nearRepeat) && now - lastAcceptedAt < 9_000L
+                        // Reject obvious ASR fragments/noise: one-character tokens and
+                        // very short low-energy segments often become meaningless TTS.
+                        val meaningfulTokens = currentTokens.filter { token ->
+                            token.codePointCount(0, token.length) >= 2 || token.any { it.isDigit() }
+                        }
+                        val hasLetters = cleaned.any { it.isLetter() }
+                        val qualityOk = hasLetters && meaningfulTokens.isNotEmpty() &&
+                            (tokenCount >= 2 || (tokenCount == 1 && rms >= 0.0045f))
 
-                        // Ignore tiny fragments/noise, but preserve short valid utterances when loud.
-                        if (cleaned.isNotBlank() && tokenCount >= 1 && rms >= 0.0018f && !tooSoonDuplicate) {
+                        if (cleaned.isNotBlank() && qualityOk && rms >= 0.0018f && !tooSoonDuplicate) {
                             lastAcceptedText = normalized
                             lastAcceptedAt = now
                             recognizedQueue.trySend(cleaned)
@@ -953,7 +971,7 @@ fun OfflineLanguageTools(
         HorizontalDivider(color = OfflineGold.copy(alpha = .5f))
         Text("۱) دانلود موتور تشخیص چندزبانه Whisper Base", color = OfflineGold, fontSize = 14.sp)
         Text("مدل Whisper Base چندزبانه برای فارسی، انگلیسی، ترکی، عربی، فرانسوی، آلمانی، اسپانیایی، روسی و عبری؛ دقت تشخیص بالاتری از Tiny دارد، اما به حافظه و توان پردازشی بیشتری نیاز دارد و روی گوشی‌های ضعیف ممکن است کندتر باشد.", color = OfflineSoft, fontSize = 14.sp)
-        Button(enabled = !downloadingSpeech && !modelReady, onClick = {
+        Button(enabled = !downloadingSpeech && !listening, onClick = {
             scope.launch {
                 downloadingSpeech = true; speechProgress = 0f
                 speechStatus = "در حال دریافت بسته رسمی Whisper Base؛ لطفاً برنامه را نبندید…"
@@ -962,7 +980,7 @@ fun OfflineLanguageTools(
                 finally { downloadingSpeech = false }
             }
         }, modifier = Modifier.fillMaxWidth()) {
-            Icon(if (modelReady) Icons.Default.CheckCircle else Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text(if (downloadingSpeech) "در حال دانلود Whisper…" else if (modelReady) "✓ مدل تشخیص نصب شده" else "دانلود مدل تشخیص گفتار")
+            Icon(if (modelReady) Icons.Default.CheckCircle else Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text(if (downloadingSpeech) "در حال دریافت Whisper…" else if (modelReady) "به‌روزرسانی موتور تشخیص گفتار" else "دانلود مدل تشخیص گفتار")
         }
         if (downloadingSpeech) {
             if (speechProgress > 0f) LinearProgressIndicator(progress = { speechProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
@@ -972,7 +990,7 @@ fun OfflineLanguageTools(
         HorizontalDivider(color = OfflineGold.copy(alpha = .5f))
         Text("۲) دانلود صدای فارسی Piper", color = OfflineGold, fontSize = 14.sp)
         Text("صدای فارسی Gyro با موتور محلی Sherpa-ONNX؛ مستقل از موتور TTS گوشی. حجم بسته به نسخه مدل متغیر است.", color = OfflineSoft, fontSize = 14.sp)
-        Button(enabled = !downloadingVoice && !voiceReady, onClick = {
+        Button(enabled = !downloadingVoice && !listening, onClick = {
             scope.launch {
                 downloadingVoice = true; voiceProgress = 0f
                 voiceStatus = "در حال دریافت بسته صدای Gyro…"
@@ -981,7 +999,7 @@ fun OfflineLanguageTools(
                 finally { downloadingVoice = false }
             }
         }, modifier = Modifier.fillMaxWidth()) {
-            Icon(if (voiceReady) Icons.Default.CheckCircle else Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text(if (downloadingVoice) "در حال دانلود صدا…" else if (voiceReady) "✓ صدای فارسی نصب شده" else "دانلود صدای دوبله فارسی")
+            Icon(if (voiceReady) Icons.Default.CheckCircle else Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text(if (downloadingVoice) "در حال دریافت صدا…" else if (voiceReady) "به‌روزرسانی موتور صدای فارسی" else "دانلود صدای دوبله فارسی")
         }
         if (downloadingVoice) {
             if (voiceProgress > 0f) LinearProgressIndicator(progress = { voiceProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
@@ -998,15 +1016,24 @@ fun OfflineLanguageTools(
                 Text("${language.title} ← فارسی", color = OfflineSoft, modifier = Modifier.weight(1f), fontSize = 14.sp)
                 if (isDone) {
                     Icon(Icons.Default.CheckCircle, contentDescription = "دانلود شده", tint = androidx.compose.ui.graphics.Color(0xFF42D17A))
-                    Text("دانلود شد", color = androidx.compose.ui.graphics.Color(0xFF42D17A), fontSize = 14.sp)
-                } else {
-                    TextButton(enabled = !isBusy, onClick = {
+                }
+                TextButton(enabled = !isBusy && !listening, onClick = {
                         scope.launch {
                             translationDownloading[language.translateCode] = true
                             status = "در حال دانلود مدل ترجمه ${language.title}…"
                             val translator = Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(language.translateCode).setTargetLanguage(TranslateLanguage.PERSIAN).build())
                             try {
-                                translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
+                                // ML Kit manages model versions. Removing and downloading again
+                                // forces a fresh model when the user explicitly requests update.
+                                if (isDone) {
+                                    translator.close()
+                                    val manager = RemoteModelManager.getInstance()
+                                    manager.deleteDownloadedModel(TranslateRemoteModel.Builder(language.translateCode).build()).await()
+                                    verifiedTranslationLanguages.remove(language.translateCode)
+                                }
+                                val freshTranslator = Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(language.translateCode).setTargetLanguage(TranslateLanguage.PERSIAN).build())
+                                freshTranslator.downloadModelIfNeeded(DownloadConditions.Builder().build()).await()
+                                freshTranslator.close()
                                 val sourceModel = TranslateRemoteModel.Builder(language.translateCode).build()
                                 val manager = RemoteModelManager.getInstance()
                                 val sourceReady = manager.isModelDownloaded(sourceModel).await()
@@ -1018,8 +1045,7 @@ fun OfflineLanguageTools(
                                 status = "دانلود مدل ترجمه ${language.title} ناموفق بود: ${e.localizedMessage ?: "خطا"}"
                             } finally { translator.close(); translationDownloading[language.translateCode] = false }
                         }
-                    }) { Icon(Icons.Default.Download, null); Text(if (isBusy) "در حال دانلود" else "دانلود", fontSize = 14.sp) }
-                }
+                }) { Icon(Icons.Default.Download, null); Text(if (isBusy) "در حال دریافت" else if (isDone) "به‌روزرسانی" else "دانلود", fontSize = 14.sp) }
             }
             if (isBusy) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
