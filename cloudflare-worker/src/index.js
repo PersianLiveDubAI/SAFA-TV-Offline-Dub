@@ -13,7 +13,7 @@
  *   GET /gemini-live  Gemini Live WebSocket relay
  */
 
-const VERSION = "5.8.2";
+const VERSION = "5.8.3";
 const GEMINI_LIVE_URL =
   "https://generativelanguage.googleapis.com/ws/" +
   "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
@@ -99,17 +99,14 @@ export default {
       }
 
       const detail = await upstreamResponse.text().catch(() => "");
-      return new Response(
-        `Gemini WebSocket handshake rejected (${upstreamResponse.status})` +
-          (detail ? `: ${detail.slice(0, 1200)}` : ""),
-        {
-          status: 502,
-          headers: {
-            "content-type": "text/plain; charset=utf-8",
-            "cache-control": "no-store",
-          },
-        },
-      );
+      // Preserve the upstream status in a structured diagnostic. Never include
+      // request headers or credentials in logs or response bodies.
+      return json({
+        error: "Gemini WebSocket handshake rejected",
+        upstreamStatus: upstreamResponse.status,
+        detail: detail.slice(0, 1200),
+        model: "models/gemini-4-live",
+      }, 502);
     } catch (error) {
       return new Response(
         "Could not connect to Gemini: " +
