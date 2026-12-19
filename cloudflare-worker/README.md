@@ -1,47 +1,46 @@
 # SAFA TV — Gemini Live relay (Cloudflare Worker)
 
-This Worker validates a private relay token and forwards the WebSocket handshake to Google's Gemini Live API. The user's Gemini API key is sent to Google in the `X-Goog-Api-Key` header over TLS.
+این Worker درخواست WebSocket دوبله زنده را به Gemini Live منتقل می‌کند.
 
-**This relay does not bypass Google's API eligibility, quota, billing, account, or country/network restrictions.** A valid Gemini API key with access to the selected Live model is still required.
+## ۱) انتشار Worker
 
-## 1. Deploy the Worker
+در پوشه `cloudflare-worker` اجرا کنید:
 
-In Cloudflare Workers & Pages, create a Worker named:
-
-`safa-gemini-live-relay`
-
-Upload the files in this folder, preserving this structure:
-
-```
-cloudflare-worker/
-  package.json
-  wrangler.toml
-  src/
-    index.js
+```bash
+npm install
+npx wrangler login
+npx wrangler secret put SAFA_PROXY_TOKEN
+npx wrangler deploy
 ```
 
-Set a Worker secret named `SAFA_PROXY_TOKEN` to a long random value. Do not send this token in chat or expose it publicly.
+برای `SAFA_PROXY_TOKEN` یک رشته تصادفی طولانی بسازید و همان مقدار را در GitHub Actions secret با همین نام ذخیره کنید. نیازی به تعریف `GEMINI_API_KEY` در Cloudflare نیست؛ برنامه کلید شخصی Gemini را هنگام اتصال با HTTPS به Worker می‌فرستد. اگر ترجیح می‌دهید کلید روی Worker باشد، می‌توانید `npx wrangler secret put GEMINI_API_KEY` را نیز اجرا کنید.
 
-Deploy the Worker. Its endpoints are:
+پس از انتشار، این نشانی را در مرورگر باز کنید:
 
-- Health check: `https://safa-gemini-live-relay.<your-subdomain>.workers.dev/health`
-- WebSocket relay: `wss://safa-gemini-live-relay.<your-subdomain>.workers.dev/gemini-live`
+`https://<worker-name>.<your-subdomain>.workers.dev/health`
 
-The health check should return JSON with `"status":"online"`.
+باید JSON با مقدار `status: online` برگردد. مسیر WebSocket دقیقاً این است:
 
-## 2. Configure GitHub Actions for the APK
+`https://<worker-name>.<your-subdomain>.workers.dev/gemini-live`
 
-In the GitHub repository, open **Settings → Secrets and variables → Actions**.
+## ۲) تنظیم GitHub برای ساخت APK
 
-Create:
+در مخزن GitHub به **Settings → Secrets and variables → Actions** بروید و موارد زیر را ثبت کنید:
 
-- Repository variable `GEMINI_PROXY_URL` = `https://safa-gemini-live-relay.<your-subdomain>.workers.dev/gemini-live`
-- Repository secret `SAFA_PROXY_TOKEN` = the exact same value used for the Cloudflare Worker secret.
+- Repository variable: `GEMINI_PROXY_URL` = نشانی کامل Worker با `/gemini-live`
+- Repository secret: `SAFA_PROXY_TOKEN` = دقیقاً همان توکنی که در Cloudflare ثبت کردید
 
-Then run the **SAFA TV Android Build** workflow. The workflow embeds the relay URL and token into the private APK.
+سپس از **Actions → SAFA TV Android Build → Run workflow** ساخت APK را اجرا کنید.
 
-## 3. Use the APK
+## ۳) استفاده در برنامه
 
-Install the newly built APK and enter the user's own Gemini API key in SAFA TV settings. Never share the Gemini API key or relay token in screenshots or chat.
+در تنظیمات صفا تی‌وی کلید API شخصی Gemini را وارد و «آزمایش اتصال Gemini» را اجرا کنید. دوبله آنلاین به اینترنت و دسترسی معتبر Gemini Live نیاز دارد. حالت آفلاین برنامه جداگانه باقی می‌ماند و پس از دانلود مدل‌های آفلاین، بدون اینترنت قابل استفاده است.
 
-The relay token is embedded in this private APK. Treat the APK as private and rotate the Worker secret if the APK is shared publicly.
+## عیب‌یابی
+
+- `404`: آدرس Worker را با مسیر `/gemini-live` در متغیر GitHub ثبت کنید؛ `/health` فقط برای بررسی است.
+- `401`: مقدار `SAFA_PROXY_TOKEN` در Cloudflare و GitHub یکسان نیست یا کلید Gemini وارد نشده است.
+- `502`: پاسخ Gemini را بررسی کنید؛ معمولاً کلید، دسترسی مدل، سهمیه یا محدودیت شبکه مطرح است.
+- `503`: secret با نام دقیق `SAFA_PROXY_TOKEN` در Cloudflare ثبت نشده است.
+
+توکن Proxy داخل APK خصوصی قرار می‌گیرد و قابل استخراج است؛ APK را عمومی منتشر نکنید و در صورت افشا، توکن را عوض کنید. این Worker محدودیت حساب، سهمیه یا دسترسی Gemini را دور نمی‌زند.
