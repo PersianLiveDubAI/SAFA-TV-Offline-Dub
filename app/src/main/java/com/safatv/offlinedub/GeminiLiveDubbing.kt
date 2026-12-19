@@ -94,9 +94,11 @@ class GeminiLiveDubbing(
                 .addHeader("X-Goog-Api-Key", apiKey)
             workerUrl
         } else {
-            // Direct mode remains available for development when no Worker URL is configured.
+            // Direct Gemini Developer API mode. Prefer the x-goog-api-key header
+            // over a URL query parameter so the key is not exposed in URL logs.
+            requestBuilder.addHeader("x-goog-api-key", apiKey)
             "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-                .toHttpUrl().newBuilder().addQueryParameter("key", apiKey).build()
+                .toHttpUrl()
         }
         val request = requestBuilder.url(url).build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
