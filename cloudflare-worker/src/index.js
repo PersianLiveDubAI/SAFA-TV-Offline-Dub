@@ -13,7 +13,7 @@
  *   GET /gemini-live  Gemini Live WebSocket relay
  */
 
-const VERSION = "5.8.3";
+const VERSION = "5.8.4";
 const GEMINI_LIVE_URL =
   "https://generativelanguage.googleapis.com/ws/" +
   "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
