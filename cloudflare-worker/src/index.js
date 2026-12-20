@@ -1,9 +1,19 @@
 /**
  * SAFA TV - Gemini Live WebSocket Relay
- * Relays frames bidirectionally between the Android client and Gemini.
- * Required Worker secret: SAFA_PROXY_TOKEN
+ *
+ * Required Cloudflare Worker secret:
+ *   SAFA_PROXY_TOKEN
+ *
+ * The Gemini API key is supplied by the Android app in X-Goog-Api-Key and is
+ * forwarded to Google over TLS. GEMINI_API_KEY may optionally be configured
+ * as a Worker secret for deployments that prefer a server-side key.
+ *
+ * Routes:
+ *   GET /health       health/configuration check
+ *   GET /gemini-live  Gemini Live WebSocket relay
  */
-const VERSION = "5.8.4";
+
+const VERSION = "5.8.3";
 const GEMINI_LIVE_URL =
   "https://generativelanguage.googleapis.com/ws/" +
   "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
@@ -23,89 +33,86 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
+    // Root and /health both provide a useful diagnostic instead of a confusing
+    // 404 when a user accidentally omits the endpoint path.
     if ((path === "/" || path === "/health") && request.method === "GET") {
       return json({
         name: "SAFA TV Backend",
         status: "online",
         version: VERSION,
         provider: "Google Gemini",
-        service: "Gemini Live WebSocket relay",
+        service: "Gemini Live WebSocket",
         websocketPath: "/gemini-live",
-        proxyTokenConfigured: Boolean(env.SAFA_PROXY_TOKEN),
-        geminiKeyMode: env.GEMINI_API_KEY ? "worker-secret" : "provided-by-app",
+        authentication: {
+          proxyTokenConfigured: Boolean(env.SAFA_PROXY_TOKEN),
+          geminiKeyMode: env.GEMINI_API_KEY ? "worker-secret" : "provided-by-app",
+        },
       });
     }
 
     if (path !== "/gemini-live") {
-      return json({ error: "Not found", expectedWebSocketPath: "/gemini-live" }, 404);
+      return json({
+        error: "Not found",
+        expectedWebSocketPath: "/gemini-live",
+        healthPath: "/health",
+      }, 404);
     }
-    if (request.method !== "GET" ||
-        (request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") {
+
+    if (
+      request.method !== "GET" ||
+      (request.headers.get("Upgrade") || "").toLowerCase() !== "websocket"
+    ) {
       return new Response("WebSocket upgrade required", { status: 426 });
     }
 
     const expectedToken = env.SAFA_PROXY_TOKEN || "";
-    if (!expectedToken) return json({ error: "SAFA_PROXY_TOKEN is not configured" }, 503);
-    if ((request.headers.get("X-Safa-Proxy-Token") || "") !== expectedToken) {
+    if (!expectedToken) {
+      return json({ error: "Cloudflare secret SAFA_PROXY_TOKEN is not configured" }, 503);
+    }
+
+    const suppliedToken = request.headers.get("X-Safa-Proxy-Token") || "";
+    if (suppliedToken !== expectedToken) {
       return new Response("Unauthorized: invalid SAFA proxy token", { status: 401 });
     }
 
+    // The app normally supplies its own key. An optional Worker secret is a
+    // fallback, not a mandatory second key (the previous implementation
+    // incorrectly required GEMINI_API_KEY even though Android sent the key).
     const apiKey = env.GEMINI_API_KEY || request.headers.get("X-Goog-Api-Key") || "";
-    if (!apiKey) return json({ error: "Gemini API key is missing" }, 401);
+    if (!apiKey) {
+      return json({
+        error: "Gemini API key is missing",
+        hint: "Enter a Gemini API key in SAFA TV, or configure GEMINI_API_KEY as a Worker secret.",
+      }, 401);
+    }
 
-    let upstreamResponse;
     try {
       const upstreamUrl = new URL(GEMINI_LIVE_URL);
       upstreamUrl.searchParams.set("key", apiKey);
-      upstreamResponse = await fetch(upstreamUrl.toString(), {
+      const upstreamResponse = await fetch(upstreamUrl.toString(), {
         method: "GET",
         headers: { Upgrade: "websocket" },
       });
-    } catch (error) {
-      console.error("Gemini upstream handshake exception", error?.message || "unknown");
-      return json({ error: "Gemini upstream connection failed", detail: String(error?.message || error).slice(0, 500) }, 502);
-    }
 
-    const upstream = upstreamResponse.webSocket;
-    if (upstreamResponse.status !== 101 || !upstream) {
+      if (upstreamResponse.status === 101 && upstreamResponse.webSocket) {
+        return upstreamResponse;
+      }
+
       const detail = await upstreamResponse.text().catch(() => "");
-      console.error("Gemini upstream rejected WebSocket", upstreamResponse.status, detail.slice(0, 500));
+      // Preserve the upstream status in a structured diagnostic. Never include
+      // request headers or credentials in logs or response bodies.
       return json({
-        error: "Gemini rejected WebSocket handshake",
+        error: "Gemini WebSocket handshake rejected",
         upstreamStatus: upstreamResponse.status,
-        detail: detail.slice(0, 1000),
+        detail: detail.slice(0, 1200),
+        model: "models/gemini-4-live",
       }, 502);
+    } catch (error) {
+      return new Response(
+        "Could not connect to Gemini: " +
+          (error instanceof Error ? error.message : "upstream network error"),
+        { status: 502, headers: { "content-type": "text/plain; charset=utf-8" } },
+      );
     }
-
-    // An outbound Worker WebSocket must be accepted and explicitly relayed
-    // through an inbound WebSocketPair; returning fetch()'s Response directly
-    // does not bridge the two independent sockets.
-    const pair = new WebSocketPair();
-    const [client, server] = Object.values(pair);
-    server.accept({ allowHalfOpen: true });
-    upstream.accept({ allowHalfOpen: true });
-
-    let ended = false;
-    const closeBoth = (code = 1000, reason = "connection closed") => {
-      if (ended) return;
-      ended = true;
-      try { server.close(code, reason.slice(0, 120)); } catch (_) {}
-      try { upstream.close(code, reason.slice(0, 120)); } catch (_) {}
-    };
-
-    server.addEventListener("message", (event) => {
-      try { if (upstream.readyState === WebSocket.OPEN) upstream.send(event.data); }
-      catch (error) { console.error("Client-to-Gemini relay error", error?.message || error); closeBoth(1011, "upstream relay error"); }
-    });
-    upstream.addEventListener("message", (event) => {
-      try { if (server.readyState === WebSocket.OPEN) server.send(event.data); }
-      catch (error) { console.error("Gemini-to-client relay error", error?.message || error); closeBoth(1011, "downstream relay error"); }
-    });
-    server.addEventListener("close", (event) => closeBoth(event.code || 1000, event.reason || "client closed"));
-    upstream.addEventListener("close", (event) => closeBoth(event.code || 1000, event.reason || "Gemini closed"));
-    server.addEventListener("error", () => closeBoth(1011, "client socket error"));
-    upstream.addEventListener("error", () => closeBoth(1011, "Gemini socket error"));
-
-    return new Response(null, { status: 101, webSocket: client });
   },
 };
