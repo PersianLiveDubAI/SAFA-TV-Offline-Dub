@@ -35,7 +35,7 @@ class GeminiLiveDubbing(
     private val proxyToken: String = BuildConfig.GEMINI_PROXY_TOKEN
 ) {
     companion object {
-        private const val MODEL = "models/gemini-4-live-translate"
+        private const val MODEL = "models/gemini-4-live"
         private const val INPUT_RATE = 16_000
         private const val OUTPUT_RATE = 24_000
         private const val INPUT_CHUNK_SAMPLES = INPUT_RATE / 10 // 100 ms
@@ -120,10 +120,8 @@ class GeminiLiveDubbing(
                     .put("outputAudioTranscription", JSONObject())
                     .put("generationConfig", JSONObject()
                         .put("responseModalities", JSONArray().put("AUDIO"))
-                        // Keep the Persian target-language configuration with generation settings.
-                        .put("translationConfig", JSONObject()
-                            .put("targetLanguageCode", "fa")
-                            .put("echoTargetLanguage", true))))
+                        // Persian output is enforced by the system instruction above.
+                        ))
                 if (!webSocket.send(setup.toString())) {
                     ready.completeExceptionally(IOException("ارسال تنظیمات نشست Gemini ناموفق بود."))
                 }
