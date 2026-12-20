@@ -103,6 +103,7 @@ class GeminiLiveDubbing(
         val request = requestBuilder.url(url).build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
+                onStatus("سوکت برقرار شد؛ در انتظار تأیید setupComplete از Gemini…")
                 val setup = JSONObject().put("setup", JSONObject()
                     .put("model", MODEL)
                     .put("systemInstruction", JSONObject().put("parts", JSONArray().put(
@@ -198,7 +199,14 @@ class GeminiLiveDubbing(
             }
         })
         try {
-            withTimeout(20_000) { ready.await() }
+            withTimeout(30_000) { ready.await() }
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            socket?.cancel()
+            socket = null
+            throw IOException(
+                "پس از ۳۰ ثانیه تأیید setupComplete از Gemini دریافت نشد. آدرس Worker، توکن SAFA_PROXY_TOKEN و دسترسی کلید Gemini به مدل $MODEL را بررسی کنید.",
+                e
+            )
         } catch (e: Exception) {
             socket?.cancel()
             socket = null
