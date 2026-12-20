@@ -169,7 +169,17 @@ class GeminiLiveDubbing(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: okhttp3.Response?) {
-                val detail = t.localizedMessage ?: "اتصال شبکه قطع شد"
+                // Surface the actual HTTP rejection returned by Cloudflare/Google.
+                // This prevents an upstream 401/403/404/429/502 from appearing only
+                // as the generic 20-second setup timeout in the Android UI.
+                val responseDetail = response?.let {
+                    val body = try { it.body?.string()?.take(1200).orEmpty() }
+                    catch (_: Exception) { "" }
+                    "HTTP ${it.code} ${it.message}" +
+                        if (body.isNotBlank()) ": $body" else ""
+                }.orEmpty()
+                val detail = if (responseDetail.isNotBlank()) responseDetail
+                    else (t.localizedMessage ?: "اتصال شبکه قطع شد")
                 ready.completeExceptionally(IOException(detail, t))
                 if (socket === webSocket) socket = null
                 if (!closed.get()) onStatus("اتصال دوبله زنده قطع شد: $detail")
