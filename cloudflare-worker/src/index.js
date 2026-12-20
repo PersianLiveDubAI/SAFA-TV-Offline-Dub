@@ -13,7 +13,7 @@
  *   GET /gemini-live  Gemini Live WebSocket relay
  */
 
-const VERSION = "5.8.4";
+const VERSION = "5.8.9";
 const GEMINI_LIVE_URL =
   "https://generativelanguage.googleapis.com/ws/" +
   "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
@@ -78,7 +78,7 @@ export default {
     // The app normally supplies its own key. An optional Worker secret is a
     // fallback, not a mandatory second key (the previous implementation
     // incorrectly required GEMINI_API_KEY even though Android sent the key).
-    const apiKey = env.GEMINI_API_KEY || request.headers.get("X-Goog-Api-Key") || "";
+    const apiKey = request.headers.get("X-Goog-Api-Key") || env.GEMINI_API_KEY || "";
     if (!apiKey) {
       return json({
         error: "Gemini API key is missing",
@@ -105,7 +105,7 @@ export default {
         error: "Gemini WebSocket handshake rejected",
         upstreamStatus: upstreamResponse.status,
         detail: detail.slice(0, 1200),
-        model: "models/gemini-4-live",
+        model: "models/gemini-4-live-translate",
       }, 502);
     } catch (error) {
       return new Response(
