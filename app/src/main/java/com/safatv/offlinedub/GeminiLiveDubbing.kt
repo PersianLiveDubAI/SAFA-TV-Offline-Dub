@@ -119,13 +119,11 @@ class GeminiLiveDubbing(
                     .put("inputAudioTranscription", JSONObject())
                     .put("outputAudioTranscription", JSONObject())
                     .put("generationConfig", JSONObject()
-                        .put("responseModalities", JSONArray().put("AUDIO")))
-                    // Live Translate requires translationConfig at the setup level.
-                    // Putting this inside generationConfig (or omitting it) leaves
-                    // the session without an explicit target language.
-                    .put("translationConfig", JSONObject()
-                        .put("targetLanguageCode", "fa")
-                        .put("echoTargetLanguage", true)))
+                        .put("responseModalities", JSONArray().put("AUDIO"))
+                        // Live Translate requires translationConfig inside generationConfig.
+                        .put("translationConfig", JSONObject()
+                            .put("targetLanguageCode", "fa")
+                            .put("echoTargetLanguage", true)))
                 if (!webSocket.send(setup.toString())) {
                     ready.completeExceptionally(IOException("ارسال تنظیمات نشست Gemini ناموفق بود."))
                 }
@@ -206,6 +204,12 @@ class GeminiLiveDubbing(
         } catch (e: Exception) {
             socket?.cancel()
             socket = null
+            if (e is kotlinx.coroutines.TimeoutCancellationException) {
+                val detail = "مهلت اتصال به Gemini تمام شد؛ مدل، دسترسی کلید API و اینترنت را بررسی کنید."
+                onStatus(detail)
+                throw IOException(detail, e)
+            }
+            onStatus("اتصال Gemini برقرار نشد: ${e.localizedMessage ?: "خطای نامشخص"}")
             throw e
         }
     }
