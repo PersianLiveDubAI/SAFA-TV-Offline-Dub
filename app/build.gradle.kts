@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
-val geminiProxyUrl = providers.gradleProperty("GEMINI_PROXY_URL").orElse("https://safa-tv-gemini.reza1400sho1400.workers.dev/gemini-live").get()
+val geminiProxyUrl = providers.gradleProperty("GEMINI_PROXY_URL").orElse("").get()
 val geminiProxyToken = providers.gradleProperty("GEMINI_PROXY_TOKEN").orElse("").get()
 fun quotedBuildConfig(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
@@ -14,8 +14,8 @@ android {
         applicationId = "com.safatv.offlinedub"
         minSdk = 24
         targetSdk = 35
-        versionCode = 72
-        versionName = "0.8.50"
+        versionCode = 73
+        versionName = "0.8.51"
         buildConfigField("String", "GEMINI_PROXY_URL", quotedBuildConfig(geminiProxyUrl))
         buildConfigField("String", "GEMINI_PROXY_TOKEN", quotedBuildConfig(geminiProxyToken))
     }
