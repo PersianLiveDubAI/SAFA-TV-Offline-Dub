@@ -35,7 +35,7 @@ class GeminiLiveDubbing(
     private val proxyToken: String = BuildConfig.GEMINI_PROXY_TOKEN
 ) {
     companion object {
-        private const val MODEL = "models/gemini-4-live"
+        private const val MODEL = "models/gemini-4-live-translate"
         private const val INPUT_RATE = 16_000
         private const val OUTPUT_RATE = 24_000
         private const val INPUT_CHUNK_SAMPLES = INPUT_RATE / 10 // 100 ms
@@ -94,8 +94,8 @@ class GeminiLiveDubbing(
                 .addHeader("X-Goog-Api-Key", apiKey)
             workerUrl
         } else {
-            // Direct Gemini Developer API mode. Prefer the x-goog-api-key header
-            // over a URL query parameter so the key is not exposed in URL logs.
+            // Direct Gemini Developer API Live Translate mode. Google accepts the
+            // x-goog-api-key handshake header; do not put the secret in URL logs.
             requestBuilder.addHeader("x-goog-api-key", apiKey)
             "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
                 .toHttpUrl()
@@ -119,7 +119,13 @@ class GeminiLiveDubbing(
                     .put("inputAudioTranscription", JSONObject())
                     .put("outputAudioTranscription", JSONObject())
                     .put("generationConfig", JSONObject()
-                        .put("responseModalities", JSONArray().put("AUDIO"))))
+                        .put("responseModalities", JSONArray().put("AUDIO")))
+                    // Live Translate requires translationConfig at the setup level.
+                    // Putting this inside generationConfig (or omitting it) leaves
+                    // the session without an explicit target language.
+                    .put("translationConfig", JSONObject()
+                        .put("targetLanguageCode", "fa")
+                        .put("echoTargetLanguage", true)))
                 if (!webSocket.send(setup.toString())) {
                     ready.completeExceptionally(IOException("ارسال تنظیمات نشست Gemini ناموفق بود."))
                 }
