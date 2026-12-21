@@ -104,27 +104,30 @@ class GeminiLiveDubbing(
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
                 onStatus("سوکت برقرار شد؛ در انتظار تأیید setupComplete از Gemini…")
-                val setup = JSONObject().put("setup", JSONObject()
+                val instructionText =
+                    "You are a professional live speech translator and Persian dubbing voice. " +
+                    "Translate every incoming spoken utterance into idiomatic, natural spoken Iranian Persian. " +
+                    "Preserve all facts, intent, names, numbers, negation, emotion and speaker turns. " +
+                    "Do not summarize, omit clauses, invent details, explain, or add commentary. " +
+                    "Avoid repeating words or sentences unless the speaker genuinely repeats them. " +
+                    "Use concise, fluent spoken phrasing that is easy to say aloud, with natural Persian " +
+                    "word order and minimal filler. Keep the translation synchronized by completing " +
+                    "short utterances promptly; do not wait for long paragraphs."
+                val systemInstruction = JSONObject()
+                    .put("parts", JSONArray().put(JSONObject().put("text", instructionText)))
+                val translationConfig = JSONObject()
+                    .put("targetLanguageCode", "fa")
+                    .put("echoTargetLanguage", false)
+                val generationConfig = JSONObject()
+                    .put("responseModalities", JSONArray().put("AUDIO"))
+                    .put("translationConfig", translationConfig)
+                val setupConfig = JSONObject()
                     .put("model", MODEL)
-                    .put("systemInstruction", JSONObject().put("parts", JSONArray().put(
-                        JSONObject().put("text",
-                            "You are a professional live speech translator and Persian dubbing voice. " +
-                            "Translate every incoming spoken utterance into idiomatic, natural spoken Iranian Persian. " +
-                            "Preserve all facts, intent, names, numbers, negation, emotion and speaker turns. " +
-                            "Do not summarize, omit clauses, invent details, explain, or add commentary. " +
-                            "Avoid repeating words or sentences unless the speaker genuinely repeats them. " +
-                            "Use concise, fluent spoken phrasing that is easy to say aloud, with natural Persian " +
-                            "word order and minimal filler. Keep the translation synchronized by completing " +
-                            "short utterances promptly; do not wait for long paragraphs.")
-                    )))
+                    .put("systemInstruction", systemInstruction)
                     .put("inputAudioTranscription", JSONObject())
                     .put("outputAudioTranscription", JSONObject())
-                    .put("generationConfig", JSONObject()
-                        .put("responseModalities", JSONArray().put("AUDIO"))
-                        .put("translationConfig", JSONObject()
-                            .put("targetLanguageCode", "fa")
-                            .put("echoTargetLanguage", false)
-                        ))
+                    .put("generationConfig", generationConfig)
+                val setup = JSONObject().put("setup", setupConfig)
                 if (!webSocket.send(setup.toString())) {
                     ready.completeExceptionally(IOException("ارسال تنظیمات نشست Gemini ناموفق بود."))
                 }
