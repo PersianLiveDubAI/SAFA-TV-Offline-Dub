@@ -119,14 +119,14 @@ class GeminiLiveDubbing(
                 // Gemini 3.8 Live on the Gemini Developer API uses native audio.
                 // Unlike Gemini 4 Live Translate on Vertex AI, it does not use
                 // translationConfig; translation behavior is specified here.
-                val generationConfig = JSONObject()
-                    .put("responseModalities", JSONArray().put("AUDIO"))
+                // Live API setup fields such as responseModalities belong
+                // directly in the setup object (not nested in generationConfig).
                 val setupConfig = JSONObject()
                     .put("model", MODEL)
+                    .put("responseModalities", JSONArray().put("AUDIO"))
                     .put("systemInstruction", systemInstruction)
                     .put("inputAudioTranscription", JSONObject())
                     .put("outputAudioTranscription", JSONObject())
-                    .put("generationConfig", generationConfig)
                 val setup = JSONObject().put("setup", setupConfig)
                 if (!webSocket.send(setup.toString())) {
                     ready.completeExceptionally(IOException("ارسال تنظیمات نشست Gemini ناموفق بود."))
