@@ -13,7 +13,7 @@
  *   GET /gemini-live  Gemini Live WebSocket relay
  */
 
-const VERSION = "5.8.9";
+const VERSION = "5.8.12";
 const GEMINI_LIVE_URL =
   "https://generativelanguage.googleapis.com/ws/" +
   "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
@@ -105,7 +105,7 @@ export default {
         error: "Gemini WebSocket handshake rejected",
         upstreamStatus: upstreamResponse.status,
         detail: detail.slice(0, 1200),
-        model: "models/gemini-4-live-translate",
+        model: "models/gemini-3.8-live",
       }, 502);
     } catch (error) {
       return new Response(
