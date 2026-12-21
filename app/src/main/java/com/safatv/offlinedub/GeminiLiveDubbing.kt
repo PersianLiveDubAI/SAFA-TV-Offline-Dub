@@ -35,7 +35,7 @@ class GeminiLiveDubbing(
     private val proxyToken: String = BuildConfig.GEMINI_PROXY_TOKEN
 ) {
     companion object {
-        private const val MODEL = "models/gemini-4-live-translate"
+        private const val MODEL = "models/gemini-3.8-live"
         private const val INPUT_RATE = 16_000
         private const val OUTPUT_RATE = 24_000
         private const val INPUT_CHUNK_SAMPLES = INPUT_RATE / 10 // 100 ms
@@ -103,6 +103,7 @@ class GeminiLiveDubbing(
         val request = requestBuilder.url(url).build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
+                hasConnected = false
                 onStatus("سوکت برقرار شد؛ در انتظار تأیید setupComplete از Gemini…")
                 val instructionText =
                     "You are a professional live speech translator and Persian dubbing voice. " +
@@ -115,12 +116,11 @@ class GeminiLiveDubbing(
                     "short utterances promptly; do not wait for long paragraphs."
                 val systemInstruction = JSONObject()
                     .put("parts", JSONArray().put(JSONObject().put("text", instructionText)))
-                val translationConfig = JSONObject()
-                    .put("targetLanguageCode", "fa")
-                    .put("echoTargetLanguage", false)
+                // Gemini 3.8 Live on the Gemini Developer API uses native audio.
+                // Unlike Gemini 4 Live Translate on Vertex AI, it does not use
+                // translationConfig; translation behavior is specified here.
                 val generationConfig = JSONObject()
                     .put("responseModalities", JSONArray().put("AUDIO"))
-                    .put("translationConfig", translationConfig)
                 val setupConfig = JSONObject()
                     .put("model", MODEL)
                     .put("systemInstruction", systemInstruction)
@@ -286,8 +286,9 @@ class GeminiLiveDubbing(
                     val packet = JSONObject().put("realtimeInput", JSONObject().put("audio", JSONObject()
                         .put("mimeType", "audio/pcm;rate=16000")
                         .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))))
+                    // The Live API requires setupComplete before any realtimeInput.
                     val current = socket
-                    if (current != null && !current.send(packet.toString())) {
+                    if (hasConnected && current != null && !current.send(packet.toString())) {
                         onStatus("ارسال صدای شبکه به موتور ترجمه ناموفق بود؛ در حال انتظار برای اتصال.")
                     }
                     filled = 0
