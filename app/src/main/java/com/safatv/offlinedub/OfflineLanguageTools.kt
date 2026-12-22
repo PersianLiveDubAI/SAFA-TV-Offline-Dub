@@ -402,11 +402,11 @@ fun OfflineLanguageTools(
                     // A single inference thread lowers native peak memory and avoids
                     // starving ExoPlayer/audio playback; allow two on larger devices.
                     numThreads = run {
-                        val memoryClass = (context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).memoryClass
+                        val cores = Runtime.getRuntime().availableProcessors()
                         when {
-                            memoryClass <= 192 -> 1
-                            Runtime.getRuntime().availableProcessors() >= 8 -> 4
-                            Runtime.getRuntime().availableProcessors() >= 4 -> 3
+                            cores >= 8 -> 4
+                            cores >= 6 -> 4
+                            cores >= 4 -> 3
                             else -> 2
                         }
                     },
@@ -465,11 +465,17 @@ fun OfflineLanguageTools(
             .trim()
     }
 
-    suspend fun generatePersianAudio(text: String): Pair<FloatArray, Int> = withContext(Dispatchers.Default) {
-        val engine = tts ?: throw IllegalStateException("مدل صدای فارسی بارگذاری نشده است")
+    suspend fun generatePersianAudio(
+        text: String,
+        engine: OfflineTts? = tts
+    ): Pair<FloatArray, Int> = withContext(Dispatchers.Default) {
+        // The engine is passed explicitly by the running loop. Reading the Compose
+        // state `tts` from a background thread raced with the loop's finally block
+        // (which sets tts = null) and surfaced as "مدل صدای فارسی بارگذاری نشده است".
+        val activeEngine = engine ?: throw IllegalStateException("مدل صدای فارسی بارگذاری نشده است")
         val cleanText = normalizePersianSpeechText(text)
         if (cleanText.isBlank()) return@withContext FloatArray(0) to SAMPLE_RATE
-        val audio = engine.generateWithConfig(cleanText, GenerationConfig(sid = 0, speed = 1.04f, silenceScale = 0.30f))
+        val audio = activeEngine.generateWithConfig(cleanText, GenerationConfig(sid = 0, speed = 1.08f, silenceScale = 0.22f))
         // Remove only long trailing silence; retain a short natural tail.
         val lastAudible = audio.samples.indexOfLast { kotlin.math.abs(it) > 0.004f }
         val trimmedEnd = if (lastAudible >= 0) minOf(audio.samples.size, lastAudible + audio.sampleRate / 12) else audio.samples.size
@@ -477,7 +483,16 @@ fun OfflineLanguageTools(
     }
 
     suspend fun speakPersian(text: String) {
-        val (samples, rate) = generatePersianAudio(text)
+        // When the offline loop is stopped there is no loaded voice; load it on
+        // demand instead of failing with "مدل صدای فارسی بارگذاری نشده است".
+        var engine = tts
+        if (engine == null) {
+            engine = loadEngines(selected).also { (rec, voice) ->
+                runCatching { rec.release() }
+                tts = voice
+            }.second
+        }
+        val (samples, rate) = generatePersianAudio(text, engine)
         offlineSpeechPlayer.play(samples, rate)
     }
 
@@ -557,7 +572,7 @@ fun OfflineLanguageTools(
         val audioChunks = Channel<ShortArray>(capacity = 24, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         // Keep only a short backlog. A long FIFO made the dub play tens of seconds late
         // on slower phones; dropping the oldest stale phrase keeps output near live playback.
-        val phraseQueue = Channel<FloatArray>(capacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val phraseQueue = Channel<FloatArray>(capacity = 2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val tapListener: (ShortArray) -> Unit = { samples ->
             // Never block ExoPlayer's audio thread. If the CPU falls behind, drop this chunk.
             audioChunks.trySend(samples)
@@ -573,10 +588,28 @@ fun OfflineLanguageTools(
         val speechQueue = Channel<SpeechSegment>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val recognitionWorker = launch(Dispatchers.Default) {
             var lastAcceptedText = ""
+            var lastRawText = ""
             var lastAcceptedAt = 0L
+            // Whisper is given short VAD phrases; a whole sentence is often split
+            // over two phrases. Buffer fragments and translate only when a sentence
+            // is actually complete, otherwise the dub outputs chopped half-sentences.
+            val pending = StringBuilder()
+            var pendingSince = 0L
+            fun flushPending() {
+                val text = pending.toString().trim()
+                pending.clear()
+                pendingSince = 0L
+                if (text.isNotBlank()) recognizedQueue.trySend(text)
+            }
             for (audio in phraseQueue) {
                 processing = true
                 try {
+                    // Release a buffered sentence that has waited too long without a
+                    // new phrase (speaker stopped, scene change, or end of speech).
+                    if (pending.isNotEmpty() && pendingSince > 0L &&
+                        SystemClock.elapsedRealtime() - pendingSince >= 800L) {
+                        flushPending()
+                    }
                     val stream = newRecognizer.createStream()
                     try {
                         stream.acceptWaveform(audio, SAMPLE_RATE)
@@ -591,8 +624,11 @@ fun OfflineLanguageTools(
                         }
                         val rms = kotlin.math.sqrt(energySum / audio.size.coerceAtLeast(1)).toFloat()
                         val cleaned = if (rawText.isNotBlank()) {
-                            removeAdjacentTranscriptRepeat(lastAcceptedText, rawText)
+                            // Compare with the previous phrase only, not the whole
+                            // buffered sentence: the sentence buffer must keep fragments.
+                            removeAdjacentTranscriptRepeat(lastRawText, rawText)
                         } else ""
+                        if (rawText.isNotBlank()) lastRawText = rawText
                         val normalized = cleaned
                             .replace(Regex("[\\s\\p{Punct}،؛؟.!]+"), " ").trim()
                         val tokenCount = normalized.split(Regex("\\s+")).count { it.isNotBlank() }
@@ -606,7 +642,7 @@ fun OfflineLanguageTools(
                             shared.toFloat() / currentTokens.size >= 0.90f &&
                             minOf(currentTokens.size, previousTokens.size).toFloat() /
                                 maxOf(currentTokens.size, previousTokens.size).coerceAtLeast(1) >= 0.72f
-                        val tooSoonDuplicate = (exactRepeat || nearRepeat) && now - lastAcceptedAt < 9_000L
+                        val tooSoonDuplicate = (exactRepeat || nearRepeat) && now - lastAcceptedAt < 4_500L
                         // Reject obvious ASR fragments/noise: one-character tokens and
                         // very short low-energy segments often become meaningless TTS.
                         val meaningfulTokens = currentTokens.filter { token ->
@@ -618,8 +654,22 @@ fun OfflineLanguageTools(
 
                         if (cleaned.isNotBlank() && qualityOk && rms >= 0.0018f && !tooSoonDuplicate) {
                             lastAcceptedText = normalized
+                            lastRawText = cleaned
                             lastAcceptedAt = now
-                            recognizedQueue.trySend(cleaned)
+                            if (pending.isEmpty()) pendingSince = now
+                            if (pending.isNotEmpty()) pending.append(' ')
+                            pending.append(cleaned.trim())
+                            val buffered = pending.toString()
+                            val endsSentence = cleaned.trimEnd().lastOrNull() in ".!?؟…" ||
+                                cleaned.trimEnd().endsWith("。")
+                            // Translate a complete sentence, or flush a long pending block
+                            // so speech never stalls behind buffering.
+                            val longEnough = buffered.split(Regex("\\s+")).size >= 12
+                            if (endsSentence || longEnough) flushPending()
+                        } else if (pending.isNotEmpty() && pendingSince > 0 && now - pendingSince >= 800L) {
+                            // Sparse speech or trailing fragment: release the partial
+                            // sentence instead of holding it forever waiting for punctuation.
+                            flushPending()
                         }
                     } finally { stream.release() }
                 } catch (cancelled: CancellationException) {
@@ -627,6 +677,12 @@ fun OfflineLanguageTools(
                 } catch (e: Exception) {
                     status = "خطای تشخیص آفلاین: ${e.localizedMessage ?: "نامشخص"}"
                 } finally { processing = false }
+                // Nothing else may arrive (scene ended or the VAD misjudged silence),
+                // so do not hold a complete-but-unpunctuated sentence forever.
+                if (pending.isNotEmpty() && pendingSince > 0L &&
+                    SystemClock.elapsedRealtime() - pendingSince >= 900L) {
+                    flushPending()
+                }
             }
         }
         val dubbingWorker = launch(Dispatchers.Default) {
@@ -637,7 +693,7 @@ fun OfflineLanguageTools(
                         else translateOffline(text, language)
                     translatedText = translated
                     onGeminiTranscript(text, translated)
-                    val (samples, rate) = generatePersianAudio(translated)
+                    val (samples, rate) = generatePersianAudio(translated, newTts)
                     if (samples.isNotEmpty()) speechQueue.trySend(SpeechSegment(samples, rate))
                     status = "ترجمه آماده شد؛ صداسازی و پخش در صف کم‌تأخیر انجام می‌شود."
                 } catch (cancelled: CancellationException) {
@@ -664,16 +720,21 @@ fun OfflineLanguageTools(
         }
 
         val phrase = ArrayList<Float>(SAMPLE_RATE * 5)
-        val preRoll = FloatArray(SAMPLE_RATE * 18 / 100)
+        // 0.45s pre-roll keeps the first syllable of a phrase but does not prepend
+        // 1.4s of previous audio to every Whisper call (that made decode slow and
+        // produced duplicated/hallucinated words). The sentence buffer merges phrases.
+        val preRoll = FloatArray(SAMPLE_RATE * 45 / 100)
         var preWrite = 0
         var preCount = 0
         var quietSamples = 0
         var speechSamples = 0
         var speechSeen = false
         var noiseFloor = 0.0022f
-        // Faster sentence finalization improves conversational turn-taking.
-        val endSilenceSamples = (SAMPLE_RATE * 0.32f).toInt()
-        val maxPhraseSamples = (SAMPLE_RATE * 5.5f).toInt()
+        // Ordering/sentence pause is handled by the sentence buffer, so the VAD can
+        // cut speech sooner: 0.20s silence instead of 0.32s, and up to 3.5s per phrase
+        // (Whisper Base gets slower and less accurate on longer chunks).
+        val endSilenceSamples = (SAMPLE_RATE * 0.20f).toInt()
+        val maxPhraseSamples = (SAMPLE_RATE * 3.5f).toInt()
 
         try {
             while (true) {
@@ -964,7 +1025,26 @@ fun OfflineLanguageTools(
         if (recognizedText.isNotBlank()) Text("متن تشخیص‌داده‌شده از صدای شبکه: $recognizedText", color = OfflineSoft, fontSize = 14.sp)
         if (translatedText.isNotBlank()) {
             Text("زیرنویس فارسی و متن دوبله: $translatedText", color = OfflineSoft, fontSize = 14.sp)
-            OutlinedButton(onClick = { scope.launch { runCatching { onDubbingPlaybackChange(true); try { speakPersian(translatedText) } finally { onDubbingPlaybackChange(false) } }.onFailure { status = it.localizedMessage ?: "خطای پخش صدا" } } }) {
+            OutlinedButton(onClick = {
+                scope.launch {
+                    runCatching {
+                        onDubbingPlaybackChange(true)
+                        try {
+                            // "Play again" may be used while the offline loop is stopped;
+                            // then no TTS engine is loaded yet and speakPersian used to
+                            // fail with "مدل صدای فارسی بارگذاری نشده است".
+                            val engine = tts ?: loadEngines(selected).let { (rec, voice) ->
+                                // Only the voice is needed here; free the recognizer.
+                                runCatching { rec.release() }
+                                tts = voice
+                                voice
+                            }
+                            val (samples, rate) = generatePersianAudio(translatedText, engine)
+                            offlineSpeechPlayer.play(samples, rate)
+                        } finally { onDubbingPlaybackChange(false) }
+                    }.onFailure { status = it.localizedMessage ?: "خطای پخش صدا" }
+                }
+            }) {
                 Icon(Icons.Default.VolumeUp, null); Text("پخش دوباره صدای فارسی")
             }
         }

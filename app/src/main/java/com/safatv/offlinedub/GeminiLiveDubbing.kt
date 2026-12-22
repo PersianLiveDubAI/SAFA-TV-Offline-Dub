@@ -35,8 +35,13 @@ class GeminiLiveDubbing(
     private val proxyToken: String = BuildConfig.GEMINI_PROXY_TOKEN
 ) {
     companion object {
-        // gemini-3.8-live was superseded by gemini-live-1 (stable, Dec 2026).
-        private const val MODEL = "models/gemini-live-1"
+        // Purpose-built continuous speech-to-speech translation model. It translates
+        // as the speaker talks instead of waiting for turn detection, which removes
+        // most of the pause of a conversational Live model.
+        private const val TRANSLATE_MODEL = "models/gemini-4-live-translate"
+        // Fallback for keys/projects that cannot use the translation model (it is
+        // audio-input-only and is rejected by some tiers).
+        private const val FALLBACK_MODEL = "models/gemini-live-1"
         private const val INPUT_RATE = 16_000
         private const val OUTPUT_RATE = 24_000
         private const val INPUT_CHUNK_SAMPLES = INPUT_RATE / 10 // 100 ms
@@ -55,9 +60,13 @@ class GeminiLiveDubbing(
     @Volatile private var outputVolume = initialOutputVolume.coerceIn(0f, 1f)
     @Volatile private var socket: WebSocket? = null
     @Volatile private var activeTrack: AudioTrack? = null
+    @Volatile private var activeModel: String = TRANSLATE_MODEL
     // Bounded queues favor current live speech over delayed audio from an earlier scene.
     private val inputQueue = ArrayBlockingQueue<ShortArray>(18)
-    private val outputQueue = ArrayBlockingQueue<ByteArray>(8)
+    // A full translated sentence is several chunks of PCM (24 kHz, ~200ms each).
+    // 8 slots dropped chunks mid-sentence; 96 slots hid latency. 24 slots hold
+    // roughly 2-3 seconds of audio: no cut words, and stale audio is dropped.
+    private val outputQueue = ArrayBlockingQueue<ByteArray>(24)
 
     private val inputWorker = Thread({ sendInputLoop() }, "Safa-LiveTranslate-Input").apply {
         isDaemon = true
@@ -68,9 +77,30 @@ class GeminiLiveDubbing(
         start()
     }
 
+    /**
+     * Connect using the continuous translation model first; if Google rejects it
+     * for this key/project, fall back to the conversational Live model with the
+     * translation prompt. The chosen model is remembered for reconnects.
+     */
     suspend fun connect() = withContext(Dispatchers.IO) {
         check(apiKey.isNotBlank()) { "کلید Gemini وارد نشده است." }
         check(!closed.get()) { "نشست دوبله بسته شده است." }
+        val first = activeModel
+        try {
+            connectWith(first)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            if (first != TRANSLATE_MODEL || closed.get()) throw e
+            // Rejected at setup (invalid model / unsupported feature / quota): retry
+            // once with the general Live model that accepts the same API key tiers.
+            onStatus("مدل ترجمه پیوسته در دسترس نبود؛ اتصال با موتور جایگزین…")
+            activeModel = FALLBACK_MODEL
+            connectWith(FALLBACK_MODEL)
+        }
+    }
+
+    private suspend fun connectWith(model: String) = withContext(Dispatchers.IO) {
         onStatus("در حال اتصال به موتور ترجمه زنده Gemini…")
         val ready = CompletableDeferred<Unit>()
         // OkHttp's Request URL must use https; newWebSocket() performs the
@@ -121,12 +151,42 @@ class GeminiLiveDubbing(
                 // of generationConfig, not a top-level setup field.
                 val generationConfig = JSONObject()
                     .put("responseModalities", JSONArray().put("AUDIO"))
+                if (model == TRANSLATE_MODEL) {
+                    // Protocol-level continuous translation: no turn detection, so the
+                    // model starts speaking while the source sentence is still going.
+                    generationConfig.put(
+                        "translationConfig",
+                        JSONObject()
+                            .put("targetLanguageCode", "fa")
+                            .put("echoTargetLanguage", false)
+                    )
+                }
                 val setupConfig = JSONObject()
-                    .put("model", MODEL)
+                    .put("model", model)
                     .put("generationConfig", generationConfig)
                     .put("systemInstruction", systemInstruction)
                     .put("inputAudioTranscription", JSONObject())
                     .put("outputAudioTranscription", JSONObject())
+                // Default end-of-speech silence is ~1s, which is the main cause of the
+                // "very slow / long pause" feel. Shorten it so a finished sentence is
+                // translated immediately, and keep the start-of-speech sensitivity high
+                // so short utterances are not clipped.
+                val activityDetection = JSONObject()
+                    .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                    .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                    .put("prefixPaddingMs", 60)
+                    .put("silenceDurationMs", 220)
+                if (model != TRANSLATE_MODEL) {
+                    // Only the conversational fallback uses turn detection; the
+                    // continuous translation model streams deltas without turns and
+                    // rejects settings it does not use.
+                    val realtimeInputConfig = JSONObject()
+                        .put("automaticActivityDetection", activityDetection)
+                        // A live dub must not cut the previous translated sentence when the
+                        // next original sentence starts; the queue stays at most 1-2 segments.
+                        .put("activityHandling", "NO_INTERRUPTION")
+                    setupConfig.put("realtimeInputConfig", realtimeInputConfig)
+                }
                 val setup = JSONObject().put("setup", setupConfig)
                 if (!webSocket.send(setup.toString())) {
                     ready.completeExceptionally(IOException("ارسال تنظیمات نشست Gemini ناموفق بود."))
@@ -228,7 +288,7 @@ class GeminiLiveDubbing(
             socket?.cancel()
             socket = null
             throw IOException(
-                "پس از ۳۰ ثانیه تأیید setupComplete از Gemini دریافت نشد. آدرس Worker، توکن SAFA_PROXY_TOKEN و دسترسی کلید Gemini به مدل $MODEL را بررسی کنید.",
+                "پس از ۳۰ ثانیه تأیید setupComplete از Gemini دریافت نشد. آدرس Worker، توکن SAFA_PROXY_TOKEN و دسترسی کلید Gemini به مدل $model را بررسی کنید.",
                 e
             )
         } catch (e: Exception) {
