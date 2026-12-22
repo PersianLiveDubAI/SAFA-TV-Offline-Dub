@@ -35,7 +35,8 @@ class GeminiLiveDubbing(
     private val proxyToken: String = BuildConfig.GEMINI_PROXY_TOKEN
 ) {
     companion object {
-        private const val MODEL = "models/gemini-3.8-live"
+        // gemini-3.8-live was superseded by gemini-live-1 (stable, Dec 2026).
+        private const val MODEL = "models/gemini-live-1"
         private const val INPUT_RATE = 16_000
         private const val OUTPUT_RATE = 24_000
         private const val INPUT_CHUNK_SAMPLES = INPUT_RATE / 10 // 100 ms
@@ -132,7 +133,19 @@ class GeminiLiveDubbing(
                 }
             }
 
+            // Gemini Live sends most server messages (including setupComplete and
+            // serverContent) as BINARY WebSocket frames. OkHttp routes binary frames
+            // to this overload; without it they were silently dropped and connect()
+            // always timed out waiting for setupComplete.
+            override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
+                handleServerMessage(webSocket, bytes.utf8())
+            }
+
             override fun onMessage(webSocket: WebSocket, text: String) {
+                handleServerMessage(webSocket, text)
+            }
+
+            private fun handleServerMessage(webSocket: WebSocket, text: String) {
                 try {
                     val message = JSONObject(text)
                     if (message.has("goAway")) {
@@ -195,7 +208,14 @@ class GeminiLiveDubbing(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (!ready.isCompleted) ready.completeExceptionally(IOException("نشست Gemini بسته شد: $code $reason"))
+                // A server-side close during setup (e.g. 1007 invalid model or 1008
+                // auth/quota) must fail connect() immediately instead of waiting out
+                // the 30-second setupComplete timeout.
+                if (!ready.isCompleted) {
+                    ready.completeExceptionally(
+                        IOException("نشست Gemini بسته شد ($code): ${reason.ifBlank { "بدون دلیل" }}")
+                    )
+                }
                 if (socket === webSocket) socket = null
                 if (!closed.get()) onStatus("نشست دوبله زنده بسته شد ($code): $reason")
                 discardStaleAudio()
