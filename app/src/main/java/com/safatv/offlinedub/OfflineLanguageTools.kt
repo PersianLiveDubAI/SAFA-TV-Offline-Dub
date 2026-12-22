@@ -660,7 +660,9 @@ fun OfflineLanguageTools(
                             if (pending.isNotEmpty()) pending.append(' ')
                             pending.append(cleaned.trim())
                             val buffered = pending.toString()
-                            val endsSentence = cleaned.trimEnd().lastOrNull() in ".!?؟…" ||
+                            val lastChar: Char? = cleaned.trimEnd().lastOrNull()
+                            val endsSentence = lastChar == '.' || lastChar == '!' ||
+                                lastChar == '?' || lastChar == '؟' || lastChar == '…' ||
                                 cleaned.trimEnd().endsWith("。")
                             // Translate a complete sentence, or flush a long pending block
                             // so speech never stalls behind buffering.
