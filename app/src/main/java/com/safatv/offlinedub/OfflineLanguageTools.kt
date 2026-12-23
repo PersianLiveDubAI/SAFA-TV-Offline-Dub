@@ -158,14 +158,19 @@ fun OfflineLanguageTools(
             SpeechLanguage("آلمانی", TranslateLanguage.GERMAN, "de"),
             SpeechLanguage("اسپانیایی", TranslateLanguage.SPANISH, "es"),
             SpeechLanguage("روسی", TranslateLanguage.RUSSIAN, "ru"),
-            SpeechLanguage("عبری", TranslateLanguage.HEBREW, "he")
+            SpeechLanguage("عبری", TranslateLanguage.HEBREW, "he"),
+            SpeechLanguage("چینی", TranslateLanguage.CHINESE, "zh"),
+            SpeechLanguage("ژاپنی", TranslateLanguage.JAPANESE, "ja"),
+            SpeechLanguage("کره‌ای", TranslateLanguage.KOREAN, "ko"),
+            SpeechLanguage("هندی", TranslateLanguage.HINDI, "hi")
         )
     }
     var selected by remember { mutableStateOf(languages[1]) }
     var recognizedText by remember { mutableStateOf("") }
     var translatedText by remember { mutableStateOf("") }
     var geminiKey by remember { mutableStateOf("") }
-    var geminiKeyInput by remember { mutableStateOf("") }
+    var geminiKeys by remember { mutableStateOf(listOf<String>()) }
+    val geminiKeyInputs = remember { mutableStateListOf("", "", "", "", "") }
     var geminiKeyStatus by remember { mutableStateOf("کلید Gemini تنظیم نشده؛ ترجمه آفلاین فعال می‌ماند.") }
     var useGemini by remember { mutableStateOf(false) }
     var testingGemini by remember { mutableStateOf(false) }
@@ -209,8 +214,8 @@ fun OfflineLanguageTools(
     fun whisperFilesDir(): File = File(context.filesDir, WHISPER_DIR)
     fun voiceFilesDir(): File = File(context.filesDir, PERSIAN_TTS_DIR)
 
-    LaunchedEffect(geminiEnabled, geminiKey) {
-        if (geminiKey.isNotBlank()) {
+    LaunchedEffect(geminiEnabled, geminiKeys) {
+        if (geminiKeys.isNotEmpty()) {
             useGemini = geminiEnabled
             context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE)
                 .edit().putBoolean("enabled", geminiEnabled).commit()
@@ -229,12 +234,12 @@ fun OfflineLanguageTools(
         }
     }
 
-    LaunchedEffect(geminiEnabled, geminiKey) {
+    LaunchedEffect(geminiEnabled, geminiKeys) {
         PlayerAudioTap.removeListener(liveAudioListener)
         liveSessionRef.getAndSet(null)?.close()
         liveSession = null
-        if (!geminiEnabled || geminiKey.isBlank()) {
-            if (geminiKey.isNotBlank()) {
+        if (!geminiEnabled || geminiKeys.isEmpty()) {
+            if (geminiKeys.isNotEmpty()) {
                 geminiKeyStatus = "کلید ذخیره است؛ Gemini Live خاموش است."
                 onGeminiStateChange(true, false, geminiKeyStatus)
             }
@@ -254,59 +259,47 @@ fun OfflineLanguageTools(
                 onGeminiTranscript(sourceTranscript, translatedTranscript)
             }
         }
-        var session = GeminiLiveDubbing(
-            apiKey = geminiKey,
-            onStatus = statusCallback,
-            onTranscript = transcriptCallback,
-            initialOutputVolume = onlineDubVolume
-        )
-        try {
-            geminiKeyStatus = "در حال اتصال به Gemini Live و آماده‌سازی دوبله زنده…"
-            onGeminiStateChange(true, false, geminiKeyStatus)
+        var connectedSession: GeminiLiveDubbing? = null
+        var lastFailure: Exception? = null
+        for ((keyIndex, candidateKey) in geminiKeys.withIndex()) {
+            val candidateSession = GeminiLiveDubbing(
+                apiKey = candidateKey,
+                onStatus = statusCallback,
+                onTranscript = transcriptCallback,
+                initialOutputVolume = onlineDubVolume
+            )
             try {
-                session.connect()
-            } catch (e: Exception) {
-                val failureText = e.localizedMessage ?: ""
-                val permanentHttpFailure = listOf("HTTP 400", "HTTP 401", "HTTP 403", "HTTP 404", "HTTP 429")
-                    .any { failureText.contains(it, ignoreCase = true) }
-                val retryable = !permanentHttpFailure && (
-                    e is java.io.IOException ||
-                    e.cause is java.io.IOException ||
-                    failureText.contains("timed out", ignoreCase = true) ||
-                    failureText.contains("timeout", ignoreCase = true)
-                )
-                if (!retryable) throw e
-                session.close()
-                geminiKeyStatus = "شبکه پاسخ نداد؛ یک بار دیگر برای اتصال Gemini تلاش می‌کنیم…"
+                geminiKeyStatus = "در حال آزمایش کلید AI شماره ${keyIndex + 1} از ${geminiKeys.size}…"
                 status = geminiKeyStatus
-                kotlinx.coroutines.delay(1200L)
-                session = GeminiLiveDubbing(
-                    apiKey = geminiKey,
-                    onStatus = statusCallback,
-                    onTranscript = transcriptCallback,
-                    initialOutputVolume = onlineDubVolume
-                )
-                session.connect()
+                candidateSession.connect()
+                connectedSession = candidateSession
+                geminiKeyStatus = "اتصال با کلید شماره ${keyIndex + 1} موفق شد؛ دوبله زنده فعال است."
+                break
+            } catch (cancelled: CancellationException) {
+                candidateSession.close()
+                throw cancelled
+            } catch (e: Exception) {
+                candidateSession.close()
+                lastFailure = e
+                geminiKeyStatus = "کلید شماره ${keyIndex + 1} وصل نشد؛ کلید بعدی به‌صورت خودکار امتحان می‌شود…"
+                status = geminiKeyStatus
             }
+        }
+        val session = connectedSession
+        if (session != null) {
             liveSessionRef.set(session)
             liveSession = session
             PlayerAudioTap.addListener(liveAudioListener)
-            geminiKeyStatus = "Gemini Live آماده است؛ صدای شبکه برای ترجمه فارسی ارسال می‌شود."
             onGeminiStateChange(true, true, geminiKeyStatus)
-        } catch (cancelled: CancellationException) {
-            liveSessionRef.compareAndSet(session, null)
-            session.close()
-            throw cancelled
-        } catch (e: Exception) {
-            liveSessionRef.compareAndSet(session, null)
-            session.close()
+        } else {
+            val e = lastFailure ?: IllegalStateException("هیچ کلید AI ذخیره نشده است.")
             val detail = e.localizedMessage ?: "خطای شبکه یا API"
             geminiKeyStatus = if (detail.contains("Unable to resolve host", ignoreCase = true) || detail.contains("UnknownHost", ignoreCase = true))
-                "DNS گوشی سرور Gemini را پیدا نکرد؛ اینترنت، DNS خصوصی یا VPN را بررسی کنید. کلید API محفوظ است."
-            else "اتصال Gemini Live ناموفق: $detail"
+                "DNS گوشی سرور Gemini را پیدا نکرد؛ اینترنت، DNS خصوصی یا VPN را بررسی کنید. همه کلیدهای ذخیره‌شده محفوظ هستند."
+            else "اتصال با همه کلیدهای ذخیره‌شده ناموفق بود: $detail"
             useGemini = false
             onGeminiToggle(false)
-            onGeminiStateChange(geminiKey.isNotBlank(), false, geminiKeyStatus)
+            onGeminiStateChange(geminiKeys.isNotEmpty(), false, geminiKeyStatus)
         }
     }
 
@@ -314,14 +307,17 @@ fun OfflineLanguageTools(
 
     LaunchedEffect(Unit) {
         try {
-            geminiKey = loadGeminiApiKey(context)
-            useGemini = geminiKey.isNotBlank() &&
+            geminiKeys = loadGeminiApiKeys(context).take(5)
+            geminiKey = geminiKeys.firstOrNull().orEmpty()
+            geminiKeys.forEachIndexed { index, value -> geminiKeyInputs[index] = value }
+            useGemini = geminiKeys.isNotEmpty() &&
                 context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).getBoolean("enabled", false)
             onGeminiToggle(useGemini)
-            geminiKeyStatus = if (geminiKey.isNotBlank() && useGemini) "کلید بازیابی شد؛ اتصال Gemini Live خودکار آغاز می‌شود…" else if (geminiKey.isNotBlank()) "کلید بازیابی شد؛ Gemini Live خاموش است." else "کلید Gemini تنظیم نشده؛ حالت آفلاین در دسترس است."
-            onGeminiStateChange(geminiKey.isNotBlank(), useGemini, geminiKeyStatus)
+            geminiKeyStatus = if (geminiKeys.isNotEmpty() && useGemini) "کلید بازیابی شد؛ اتصال Gemini Live خودکار آغاز می‌شود…" else if (geminiKeys.isNotEmpty()) "کلیدهای AI بازیابی شدند؛ Gemini Live خاموش است." else "کلید Gemini تنظیم نشده؛ حالت آفلاین در دسترس است."
+            onGeminiStateChange(geminiKeys.isNotEmpty(), useGemini, geminiKeyStatus)
         } catch (e: Exception) {
             geminiKey = ""
+            geminiKeys = emptyList()
             useGemini = false
             onGeminiToggle(false)
             geminiKeyStatus = "کلید رمزگذاری‌شده بازیابی نشد؛ داده قبلی پاک نشده است. کلید را دوباره ذخیره کنید."
@@ -475,7 +471,7 @@ fun OfflineLanguageTools(
         val activeEngine = engine ?: throw IllegalStateException("مدل صدای فارسی بارگذاری نشده است")
         val cleanText = normalizePersianSpeechText(text)
         if (cleanText.isBlank()) return@withContext FloatArray(0) to SAMPLE_RATE
-        val audio = activeEngine.generateWithConfig(cleanText, GenerationConfig(sid = 0, speed = 1.08f, silenceScale = 0.22f))
+        val audio = activeEngine.generateWithConfig(cleanText, GenerationConfig(sid = 0, speed = 1.0f, silenceScale = 0.28f))
         // Remove only long trailing silence; retain a short natural tail.
         val lastAudible = audio.samples.indexOfLast { kotlin.math.abs(it) > 0.004f }
         val trimmedEnd = if (lastAudible >= 0) minOf(audio.samples.size, lastAudible + audio.sampleRate / 12) else audio.samples.size
@@ -735,8 +731,8 @@ fun OfflineLanguageTools(
         // Ordering/sentence pause is handled by the sentence buffer, so the VAD can
         // cut speech sooner: 0.20s silence instead of 0.32s, and up to 3.5s per phrase
         // (Whisper Base gets slower and less accurate on longer chunks).
-        val endSilenceSamples = (SAMPLE_RATE * 0.20f).toInt()
-        val maxPhraseSamples = (SAMPLE_RATE * 3.5f).toInt()
+        val endSilenceSamples = (SAMPLE_RATE * 0.28f).toInt()
+        val maxPhraseSamples = (SAMPLE_RATE * 4.2f).toInt()
 
         try {
             while (true) {
@@ -909,34 +905,52 @@ fun OfflineLanguageTools(
 
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Text("کلید شخصی Gemini (اختیاری)", color = OfflineGold, fontSize = 14.sp)
-        OutlinedTextField(value = geminiKeyInput, onValueChange = { geminiKeyInput = it },
-            modifier = Modifier.fillMaxWidth(), singleLine = true,
-            placeholder = { Text(if (geminiKey.isBlank()) "کلید API خودتان را وارد کنید" else "کلید ذخیره شده؛ برای جایگزینی وارد کنید") },
-            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password))
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            (0 until 5).forEach { index ->
+                OutlinedTextField(
+                    value = geminiKeyInputs[index],
+                    onValueChange = { geminiKeyInputs[index] = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("کلید AI شماره ${index + 1}") },
+                    placeholder = { Text(if (geminiKeys.getOrNull(index).isNullOrBlank()) "کلید API شماره ${index + 1} (اختیاری)" else "کلید ${index + 1} ذخیره شده؛ برای جایگزینی وارد کنید") },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.foundation.text.KeyboardType.Password)
+                )
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Button(onClick = {
-                val candidate = geminiKeyInput.trim()
-                if (candidate.isBlank()) geminiKeyStatus = "ابتدا کلید API را وارد کنید."
+                val candidates = geminiKeyInputs.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(5)
+                if (candidates.isEmpty()) geminiKeyStatus = "حداقل یک کلید API وارد کنید."
                 else runCatching {
-                    saveGeminiApiKey(context, candidate)
+                    saveGeminiApiKeys(context, candidates)
                     context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).edit().putBoolean("enabled", false).commit()
-                    geminiKey = candidate
+                    geminiKeys = candidates
+                    geminiKey = candidates.first()
+                    geminiKeyInputs.indices.forEach { index -> geminiKeyInputs[index] = candidates.getOrNull(index).orEmpty() }
                     useGemini = false
                     onGeminiToggle(false)
-                    geminiKeyInput = ""
-                    geminiKeyStatus = "کلید رمزگذاری و ذخیره شد؛ برای شروع دوبله زنده، اتصال آنلاین را روشن کنید."
+                    geminiKeyStatus = "${candidates.size} کلید AI به‌صورت رمزگذاری‌شده ذخیره شد؛ هنگام اتصال، کلیدها به‌ترتیب و خودکار امتحان می‌شوند."
                     onGeminiStateChange(true, false, geminiKeyStatus)
-                }.onFailure { geminiKeyStatus = "ذخیره کلید ناموفق بود: ${it.localizedMessage}"; onGeminiStateChange(geminiKey.isNotBlank(), useGemini, geminiKeyStatus) }
-            }) { Text("ذخیره کلید") }
+                }.onFailure { geminiKeyStatus = "ذخیره کلیدها ناموفق بود: ${it.localizedMessage}"; onGeminiStateChange(geminiKeys.isNotEmpty(), useGemini, geminiKeyStatus) }
+            }) { Text("ذخیره کلیدها") }
             OutlinedButton(onClick = {
-                runCatching { clearGeminiApiKey(context); geminiKey = ""; geminiKeyInput = ""; useGemini = false; onGeminiToggle(false); geminiKeyStatus = "کلید حذف شد؛ حالت آفلاین در دسترس است."; onGeminiStateChange(false, false, geminiKeyStatus) }
-                    .onFailure { geminiKeyStatus = "حذف کلید ناموفق بود."; onGeminiStateChange(geminiKey.isNotBlank(), useGemini, geminiKeyStatus) }
-            }, enabled = geminiKey.isNotBlank()) { Text("حذف کلید") }
+                runCatching {
+                    clearGeminiApiKey(context)
+                    geminiKey = ""
+                    geminiKeys = emptyList()
+                    geminiKeyInputs.indices.forEach { geminiKeyInputs[it] = "" }
+                    useGemini = false
+                    onGeminiToggle(false)
+                    geminiKeyStatus = "همه کلیدها حذف شدند؛ حالت آفلاین در دسترس است."
+                    onGeminiStateChange(false, false, geminiKeyStatus)
+                }.onFailure { geminiKeyStatus = "حذف کلیدها ناموفق بود."; onGeminiStateChange(geminiKeys.isNotEmpty(), useGemini, geminiKeyStatus) }
+            }, enabled = geminiKeys.isNotEmpty()) { Text("حذف همه") }
         }
         OutlinedButton(
             onClick = {
-                if (geminiKey.isBlank()) {
+                if (geminiKeys.isEmpty()) {
                     geminiKeyStatus = "ابتدا کلید API را ذخیره کنید."
                     onGeminiStateChange(false, false, geminiKeyStatus)
                 } else {
@@ -945,23 +959,37 @@ fun OfflineLanguageTools(
                         geminiKeyStatus = "در حال آزمایش ارتباط واقعی با Gemini…"
                         onGeminiStateChange(true, useGemini, geminiKeyStatus)
                         try {
-                            val probe = GeminiLiveDubbing(geminiKey, onStatus = { })
-                            try { probe.connect() } finally { probe.close() }
-                            geminiKeyStatus = "اتصال به Gemini Live موفق است؛ نشست آزمایشی برقرار شد."
-                            status = "Gemini Live آماده دریافت صدای شبکه است."
+                            var successIndex = -1
+                            var lastError: Exception? = null
+                            for ((index, candidate) in geminiKeys.withIndex()) {
+                                val probe = GeminiLiveDubbing(candidate, onStatus = { })
+                                try {
+                                    probe.connect()
+                                    successIndex = index
+                                    break
+                                } catch (e: Exception) {
+                                    lastError = e
+                                } finally {
+                                    probe.close()
+                                }
+                            }
+                            if (successIndex >= 0) {
+                                geminiKeyStatus = "آزمایش موفق بود؛ کلید شماره ${successIndex + 1} قابل استفاده است."
+                                status = "Gemini Live آماده دریافت صدای شبکه است."
+                            } else {
+                                val detail = lastError?.localizedMessage ?: "خطای ناشناخته"
+                                geminiKeyStatus = "هیچ‌یک از ${geminiKeys.size} کلید متصل نشد: $detail"
+                            }
                         } catch (e: Exception) {
-                            val detail = e.localizedMessage ?: "خطای ناشناخته"
-                            geminiKeyStatus = if (detail.contains("Unable to resolve host", ignoreCase = true) || detail.contains("UnknownHost", ignoreCase = true))
-                                "DNS گوشی به سرور Gemini دسترسی ندارد؛ اینترنت، DNS خصوصی یا VPN را بررسی کنید. کلید ذخیره‌شده حذف نشده است."
-                            else "اتصال Gemini ناموفق: $detail"
+                            geminiKeyStatus = "آزمایش کلیدها ناموفق بود: ${e.localizedMessage ?: "خطای ناشناخته"}"
                         } finally {
                             testingGemini = false
-                            onGeminiStateChange(geminiKey.isNotBlank(), useGemini, geminiKeyStatus)
+                            onGeminiStateChange(geminiKeys.isNotEmpty(), useGemini, geminiKeyStatus)
                         }
                     }
                 }
             },
-            enabled = geminiKey.isNotBlank() && !testingGemini
+            enabled = geminiKeys.isNotEmpty() && !testingGemini
         ) { Text(if (testingGemini) "در حال آزمایش…" else "آزمایش اتصال Gemini") }
         Text(geminiKeyStatus, color = OfflineSoft, fontSize = 12.sp)
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -971,8 +999,8 @@ fun OfflineLanguageTools(
                 context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).edit().putBoolean("enabled", it).commit()
                 onGeminiToggle(it)
                 geminiKeyStatus = if (it) "Gemini Live انتخاب شد؛ در حال اتصال به موتور گفتار زنده…" else "Gemini Live خاموش است؛ موتور آفلاین مستقل است."
-                onGeminiStateChange(geminiKey.isNotBlank(), useGemini, geminiKeyStatus)
-            }, enabled = geminiKey.isNotBlank())
+                onGeminiStateChange(geminiKeys.isNotEmpty(), useGemini, geminiKeyStatus)
+            }, enabled = geminiKeys.isNotEmpty())
         }
         Text("هر کاربر باید کلید API خودش را وارد کند؛ کلید داخل APK قرار ندارد و فقط روی همین دستگاه ذخیره می‌شود.", color = OfflineSoft, fontSize = 11.sp)
         Text("موتورهای دوبله زنده و آفلاین", color = OfflineGold, fontSize = 16.sp)
@@ -1383,6 +1411,35 @@ private fun getGeminiEncryptionKey(): SecretKey {
         .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
         .setRandomizedEncryptionRequired(true).build())
     return generator.generateKey()
+}
+
+private fun saveGeminiApiKeys(context: Context, apiKeys: List<String>) {
+    require(apiKeys.isNotEmpty() && apiKeys.size <= 5) { "تعداد کلیدها باید بین ۱ تا ۵ باشد." }
+    val payload = org.json.JSONArray(apiKeys).toString()
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.ENCRYPT_MODE, getGeminiEncryptionKey())
+    val encrypted = Base64.encodeToString(cipher.doFinal(payload.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+    val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+    val saved = context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).edit()
+        .putString("keys_ciphertext", encrypted).putString("keys_iv", iv)
+        .remove("ciphertext").remove("iv").commit()
+    check(saved) { "ذخیره‌سازی کلیدها انجام نشد." }
+    check(loadGeminiApiKeys(context) == apiKeys) { "تأیید کلیدهای ذخیره‌شده ناموفق بود." }
+}
+
+private fun loadGeminiApiKeys(context: Context): List<String> {
+    val prefs = context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE)
+    val encrypted = prefs.getString("keys_ciphertext", null)
+    if (encrypted != null) {
+        val ivText = prefs.getString("keys_iv", null) ?: error("اطلاعات رمزگذاری کلیدها ناقص است.")
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, getGeminiEncryptionKey(), GCMParameterSpec(128, Base64.decode(ivText, Base64.NO_WRAP)))
+        val payload = String(cipher.doFinal(Base64.decode(encrypted, Base64.NO_WRAP)), Charsets.UTF_8)
+        val array = org.json.JSONArray(payload)
+        return (0 until array.length()).map { array.getString(it) }.filter { it.isNotBlank() }.take(5)
+    }
+    val legacy = loadGeminiApiKey(context)
+    return if (legacy.isBlank()) emptyList() else listOf(legacy)
 }
 
 private fun saveGeminiApiKey(context: Context, apiKey: String) {

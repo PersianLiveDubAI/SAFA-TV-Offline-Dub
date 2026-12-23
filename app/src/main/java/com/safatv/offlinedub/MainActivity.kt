@@ -142,12 +142,28 @@ private fun ActivationScreen(onActivated: () -> Unit) {
 @Composable
 private fun SafaTvMainApp() {
     val context = LocalContext.current
+    val screenCaptureLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val serviceIntent = android.content.Intent(context, ScreenRecordingService::class.java).apply {
+                action = ScreenRecordingService.ACTION_START
+                putExtra(ScreenRecordingService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(ScreenRecordingService.EXTRA_RESULT_DATA, result.data)
+            }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                context.startForegroundService(serviceIntent)
+            } else {
+                context.startService(serviceIntent)
+            }
+        }
+    }
     val pcmTapProcessor = remember { TeeAudioProcessor(PlayerAudioTapAudioBufferSink()) }
     val player = remember {
         // Balanced live-TV buffering: avoid the very long startup delay while retaining
         // enough reserve to absorb short bandwidth drops.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(20_000, 60_000, 5_000, 12_000)
+            .setBufferDurationsMs(30_000, 90_000, 8_000, 20_000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -220,6 +236,7 @@ private fun SafaTvMainApp() {
         val builder = player.trackSelectionParameters.buildUpon()
         when (quality) {
             "1080p" -> builder.setMaxVideoSize(1920, 1080).setMaxVideoBitrate(4_000_000)
+            "HD تطبیقی" -> builder.setMaxVideoSize(1920, 1080).setMaxVideoBitrate(6_000_000)
             "720p" -> builder.setMaxVideoSize(1280, 720).setMaxVideoBitrate(2_000_000)
             "360p" -> builder.setMaxVideoSize(640, 360).setMaxVideoBitrate(900_000)
             "کم‌مصرف" -> builder.setMaxVideoSize(854, 480).setMaxVideoBitrate(650_000)
@@ -418,9 +435,26 @@ private fun SafaTvMainApp() {
                                         text = { Text(if (showSubtitles) "زیرنویس: روشن" else "زیرنویس: خاموش") },
                                         onClick = { showSubtitles = !showSubtitles; safaMenuExpanded = false }
                                     )
+                                    DropdownMenuItem(
+                                        text = { Text("شروع ضبط ویدئویی صفحه") },
+                                        onClick = {
+                                            safaMenuExpanded = false
+                                            val manager = context.getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+                                            screenCaptureLauncher.launch(manager.createScreenCaptureIntent())
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("توقف ضبط صفحه") },
+                                        onClick = {
+                                            safaMenuExpanded = false
+                                            context.startService(android.content.Intent(context, ScreenRecordingService::class.java).apply {
+                                                action = ScreenRecordingService.ACTION_STOP
+                                            })
+                                        }
+                                    )
                                 }
                                 DropdownMenu(expanded = qualityMenuExpanded, onDismissRequest = { qualityMenuExpanded = false }) {
-                                    listOf("خودکار", "کم‌مصرف", "1080p", "720p", "360p").forEach { quality ->
+                                    listOf("خودکار", "HD تطبیقی", "کم‌مصرف", "1080p", "720p", "360p").forEach { quality ->
                                         DropdownMenuItem(text = { Text(quality) }, onClick = { setChannelQuality(quality); qualityMenuExpanded = false })
                                     }
                                 }
@@ -615,12 +649,29 @@ private fun SafaTvMainApp() {
                                                     safaMenuExpanded = false
                                                 }
                                             )
+                                            DropdownMenuItem(
+                                                text = { Text("شروع ضبط ویدئویی صفحه") },
+                                                onClick = {
+                                                    safaMenuExpanded = false
+                                                    val manager = context.getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+                                                    screenCaptureLauncher.launch(manager.createScreenCaptureIntent())
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("توقف ضبط صفحه") },
+                                                onClick = {
+                                                    safaMenuExpanded = false
+                                                    context.startService(android.content.Intent(context, ScreenRecordingService::class.java).apply {
+                                                        action = ScreenRecordingService.ACTION_STOP
+                                                    })
+                                                }
+                                            )
                                         }
                                         DropdownMenu(
                                             expanded = qualityMenuExpanded,
                                             onDismissRequest = { qualityMenuExpanded = false }
                                         ) {
-                                            listOf("خودکار", "کم‌مصرف", "1080p", "720p", "360p").forEach { quality ->
+                                            listOf("خودکار", "HD تطبیقی", "کم‌مصرف", "1080p", "720p", "360p").forEach { quality ->
                                                 DropdownMenuItem(
                                                     text = { Text(quality) },
                                                     onClick = {
@@ -704,7 +755,7 @@ private fun VideoQualityControl(
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
         ) { Text("کیفیت $currentQuality", fontSize = 10.sp) }
         DropdownMenu(expanded = expanded, onDismissRequest = { onExpandedChange(false) }) {
-            listOf("خودکار", "کم‌مصرف", "1080p", "720p", "360p").forEach { quality ->
+            listOf("خودکار", "HD تطبیقی", "کم‌مصرف", "1080p", "720p", "360p").forEach { quality ->
                 DropdownMenuItem(
                     text = { Text(quality) },
                     onClick = { onSelect(quality); onExpandedChange(false) }
