@@ -916,7 +916,7 @@ fun OfflineLanguageTools(
                     label = { Text("کلید AI شماره ${index + 1}") },
                     placeholder = { Text(if (geminiKeys.getOrNull(index).isNullOrBlank()) "کلید API شماره ${index + 1} (اختیاری)" else "کلید ${index + 1} ذخیره شده؛ برای جایگزینی وارد کنید") },
                     visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.foundation.text.KeyboardType.Password)
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Password)
                 )
             }
         }
