@@ -18,7 +18,7 @@ object ActivationManager {
     private const val KEY_LAST_SEEN = "last_seen"
     private const val KEY_ACTIVATED = "activated"
     private const val TRIAL_MS = 5L * 24L * 60L * 60L * 1000L
-    private const val PUBLIC_KEY_DER_B64 = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqA4ujibtIB31uJm+jGWhnWwNVlsDhq66jfG02y4PZifP/3FxX4hjQsc3zRIeTw/oClXrTMBd00vGuL0kamCHvG2QNumOJewJWJoUBmZ9o9WsBMoD0FV7CFNpCNZKNhCXb/gmH/EHrq0rtCmugJO3GmBbSuE6/jV2WG6vtTWg5GfESdABBjyyuy6G1Th1X1dKgKHhuEKfsprqQyICLt6YKJ7ROWF3H0kFT3edb9o8XuCjGz2jEDiBGeNZ0jrFJbUrqn9JT59NpiWvQW5viaWD+0b9/HY/x7aVpSAFydLfW6rgeho7K+nnjK1Mnh7eV+reHFMqgHT+SMdRoaain0K6HQIDAQAB"
+    private const val PUBLIC_KEY_DER_B64 = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1lSI28aQF/P6+JnhmaKWK2tB5Jw72jUMAUL2uSJwlRLfLynONtNaH+C3+u4shVXCQjBuUJM3yYXVyY7M68n8/t1QAat+Q4dcLc8yEvR+6wK9jHl0TESkzROeCZbnWJkie5fFN/hzBtt+rfIKu3K+DxOMCyHoG9WhLDAGe8qjRCykqnot911ZyZpe43PDNZkWmijj2B1G1wrC2rw5RE4j34JnjWzsLZ1MoCe4lI9CZaZCxRFM33qZQIx1aO+kE2aKdsBdVXBliu0M9EjKiXg4HHcbKeUUOLrVbi/4KOnPXUbDwBToQZnAQRhN9gZy6i0X0AMBPcySEdhhpHgb3SpIMQIDAQAB"
 
     data class State(val deviceId: String, val remainingMs: Long, val activated: Boolean) {
         val expired: Boolean get() = !activated && remainingMs <= 0L
