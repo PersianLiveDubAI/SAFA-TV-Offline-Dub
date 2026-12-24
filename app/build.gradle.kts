@@ -5,6 +5,7 @@ plugins {
 }
 val geminiProxyUrl = providers.gradleProperty("GEMINI_PROXY_URL").orElse("").get()
 val geminiProxyToken = providers.gradleProperty("GEMINI_PROXY_TOKEN").orElse("").get()
+val safaSigningCertSha256 = providers.gradleProperty("SAFA_SIGNING_CERT_SHA256").orElse("").get()
 fun quotedBuildConfig(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 android {
@@ -14,10 +15,11 @@ android {
         applicationId = "com.safatv.offlinedub"
         minSdk = 24
         targetSdk = 35
-        versionCode = 78
-        versionName = "0.8.57"
+        versionCode = 85
+        versionName = "0.8.64"
         buildConfigField("String", "GEMINI_PROXY_URL", quotedBuildConfig(geminiProxyUrl))
         buildConfigField("String", "GEMINI_PROXY_TOKEN", quotedBuildConfig(geminiProxyToken))
+        buildConfigField("String", "SAFA_SIGNING_CERT_SHA256", quotedBuildConfig(safaSigningCertSha256))
     }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions {
@@ -39,6 +41,8 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-dash:1.5.1")
     implementation("androidx.media3:media3-exoplayer-rtsp:1.5.1")
     implementation("androidx.media3:media3-ui:1.5.1")
+    // LAME MP3 encoder (GPL-3.0); used to create a real MP3 companion recording.
+    implementation("com.github.naman14:TAndroidLame:1.1")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("com.alphacephei:vosk-android:0.3.47")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
