@@ -226,6 +226,14 @@ private fun ActivationScreen(deviceId: String, onActivated: (String) -> Boolean)
 @Composable
 private fun SafaTvMainApp() {
     val context = LocalContext.current
+    var recordingIndicator by remember { mutableStateOf(false) }
+    LaunchedEffect(context) {
+        val prefs = context.getSharedPreferences("safa_recording_state", android.content.Context.MODE_PRIVATE)
+        while (true) {
+            recordingIndicator = prefs.getBoolean("active", false)
+            delay(400)
+        }
+    }
     val screenCaptureLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -814,6 +822,24 @@ private fun SafaTvMainApp() {
                                             change.consume()
                                         }
                                     }) { }
+                                    if (recordingIndicator) {
+                                        Row(
+                                            modifier = Modifier.align(Alignment.BottomStart)
+                                                .padding(start = 12.dp, bottom = 12.dp)
+                                                .clip(RoundedCornerShape(18.dp))
+                                                .background(Color(0xCC160909))
+                                                .border(1.dp, Color(0xFFFF4545), RoundedCornerShape(18.dp))
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(
+                                                Modifier.size(9.dp).clip(CircleShape)
+                                                    .background(Color(0xFFFF2424))
+                                            )
+                                            Text("در حال ضبط", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
                                     Text(
                                         text = if (estimatedBitrate > 0) "${(estimatedBitrate / 1000L).coerceAtLeast(1)} kb/s" else "-- kb/s",
                                         color = Color.White,
