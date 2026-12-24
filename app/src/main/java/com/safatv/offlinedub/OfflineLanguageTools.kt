@@ -567,10 +567,10 @@ fun OfflineLanguageTools(
         listening = true
         status = "شنود صدای داخلی ExoPlayer فعال است؛ ضبط در زمان پردازش متوقف نمی‌شود."
 
-        val audioChunks = Channel<ShortArray>(capacity = 24, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val audioChunks = Channel<ShortArray>(capacity = 96, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         // Keep only a short backlog. A long FIFO made the dub play tens of seconds late
         // on slower phones; dropping the oldest stale phrase keeps output near live playback.
-        val phraseQueue = Channel<FloatArray>(capacity = 2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val phraseQueue = Channel<FloatArray>(capacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val tapListener: (ShortArray) -> Unit = { samples ->
             // Never block ExoPlayer's audio thread. If the CPU falls behind, drop this chunk.
             audioChunks.trySend(samples)
@@ -580,10 +580,10 @@ fun OfflineLanguageTools(
         // Bounded low-latency stages: ASR, translation/TTS generation, and playback
         // run independently so the next sentence can be prepared while the current one plays.
         // A small queue prevents old translated sentences from being dubbed after the live scene has moved on.
-        val recognizedQueue = Channel<String>(capacity = 2, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val recognizedQueue = Channel<String>(capacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         data class SpeechSegment(val samples: FloatArray, val sampleRate: Int)
         // Keep at most one waiting dub segment; stale speech is worse than a dropped segment on live TV.
-        val speechQueue = Channel<SpeechSegment>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val speechQueue = Channel<SpeechSegment>(capacity = 3, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val recognitionWorker = launch(Dispatchers.Default) {
             var lastAcceptedText = ""
             var lastRawText = ""
@@ -605,7 +605,7 @@ fun OfflineLanguageTools(
                     // Release a buffered sentence that has waited too long without a
                     // new phrase (speaker stopped, scene change, or end of speech).
                     if (pending.isNotEmpty() && pendingSince > 0L &&
-                        SystemClock.elapsedRealtime() - pendingSince >= 800L) {
+                        SystemClock.elapsedRealtime() - pendingSince >= 1_200L) {
                         flushPending()
                     }
                     val stream = newRecognizer.createStream()
@@ -680,7 +680,7 @@ fun OfflineLanguageTools(
                 // Nothing else may arrive (scene ended or the VAD misjudged silence),
                 // so do not hold a complete-but-unpunctuated sentence forever.
                 if (pending.isNotEmpty() && pendingSince > 0L &&
-                    SystemClock.elapsedRealtime() - pendingSince >= 900L) {
+                    SystemClock.elapsedRealtime() - pendingSince >= 1_300L) {
                     flushPending()
                 }
             }
@@ -733,8 +733,8 @@ fun OfflineLanguageTools(
         // Ordering/sentence pause is handled by the sentence buffer, so the VAD can
         // cut speech sooner: 0.20s silence instead of 0.32s, and up to 3.5s per phrase
         // (Whisper Base gets slower and less accurate on longer chunks).
-        val endSilenceSamples = (SAMPLE_RATE * 0.28f).toInt()
-        val maxPhraseSamples = (SAMPLE_RATE * 4.2f).toInt()
+        val endSilenceSamples = (SAMPLE_RATE * 0.42f).toInt()
+        val maxPhraseSamples = (SAMPLE_RATE * 5.8f).toInt()
 
         try {
             while (true) {

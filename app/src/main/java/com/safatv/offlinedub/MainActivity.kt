@@ -824,8 +824,8 @@ private fun SafaTvMainApp() {
                                     }) { }
                                     if (recordingIndicator) {
                                         Row(
-                                            modifier = Modifier.align(Alignment.BottomStart)
-                                                .padding(start = 12.dp, bottom = 12.dp)
+                                            modifier = Modifier.align(Alignment.BottomEnd)
+                                                .padding(end = 12.dp, bottom = 12.dp)
                                                 .clip(RoundedCornerShape(18.dp))
                                                 .background(Color(0xCC160909))
                                                 .border(1.dp, Color(0xFFFF4545), RoundedCornerShape(18.dp))
