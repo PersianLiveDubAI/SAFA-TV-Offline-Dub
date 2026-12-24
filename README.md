@@ -48,3 +48,10 @@ Open the project in Android Studio with JDK 17 and Android SDK 35, then run `ass
 The Worker source is in `cloudflare-worker/`. Deploy it with Wrangler and set the Worker secret `SAFA_PROXY_TOKEN`. Build the APK with Gradle properties `GEMINI_PROXY_URL` (the Worker URL, with or without `/gemini-live`) and `GEMINI_PROXY_TOKEN` (the same value as `SAFA_PROXY_TOKEN`). For GitHub Actions, configure repository secrets with those exact names. The app still requires a valid Gemini API key entered in its settings.
 
 The proxy token is embedded in the APK at build time and can be extracted from a distributed APK. Use this only for private builds, rotate exposed tokens, and apply Cloudflare rate limits. The Worker does not grant Gemini API access or bypass Google quotas/eligibility.
+
+
+## SAFA TV 0.8.63
+- مدیریت ۱۰ کلید Gemini با ذخیره‌سازی رمزگذاری‌شده و حذف تکی.
+- پخش تطبیقی با بافر بزرگ‌تر برای شبکه ناپایدار و انتخاب کیفیت تا 1080p (وابسته به منبع).
+- ضبط ویدئو MP4 و صدای پخش/دوبله MP3 جداگانه، با محدودیت‌های مجوز Android.
+- دوره آزمایشی محلی ۵ روزه و فعال‌سازی RSA دستگاه‌محور؛ استقرار سرور برای ضدتقلب کامل هنوز لازم است.
