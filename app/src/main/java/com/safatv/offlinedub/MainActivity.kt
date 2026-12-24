@@ -304,6 +304,9 @@ private fun SafaTvMainApp() {
     var channels by remember { mutableStateOf(listOf<TvChannel>()) }
     var sources by remember { mutableStateOf(listOf<String>()) }
     var selected by remember { mutableIntStateOf(-1) }
+    // Tracks the user playback intent separately from ExoPlayer state. Player errors can
+    // temporarily clear playWhenReady; that must not disable automatic recovery.
+    var playbackRequested by remember { mutableStateOf(false) }
     // Persist each channel's quality cap by stream URL across app restarts.
     val channelQuality = remember(context) {
         mutableStateMapOf<String, String>().apply {
@@ -360,16 +363,16 @@ private fun SafaTvMainApp() {
     // Recover immediately from explicit player errors and from streams stuck buffering.
     // The effect is scoped to the selected URL, so retries from an old channel cannot
     // interrupt a channel the user has selected in the meantime.
-    LaunchedEffect(player, autoReloadEnabled, selected, channels) {
+    LaunchedEffect(player, autoReloadEnabled, selected, channels, playbackRequested) {
         val streamUrl = channels.getOrNull(selected)?.streamUrl
-        if (!autoReloadEnabled || streamUrl.isNullOrBlank()) return@LaunchedEffect
+        if (!autoReloadEnabled || !playbackRequested || streamUrl.isNullOrBlank()) return@LaunchedEffect
 
         var lastRetryAt = 0L
         var bufferingSince = 0L
         var idleSince = 0L
         var positionStuckSince = 0L
         var lastPosition = -1L
-        fun isStillSelected(): Boolean = autoReloadEnabled &&
+        fun isStillSelected(): Boolean = autoReloadEnabled && playbackRequested &&
             channels.getOrNull(selected)?.streamUrl == streamUrl
 
         suspend fun reloadCurrentStream() {
@@ -385,16 +388,30 @@ private fun SafaTvMainApp() {
 
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                // Do not wait for a manual tap on the channel: restart as soon as the
-                // player reports a failed request/decoder/stream connection.
-                if (player.playWhenReady) launch { reloadCurrentStream() }
+                // playWhenReady may be cleared by ExoPlayer after an error. Use the
+                // independent user intent flag so recovery still happens automatically.
+                if (isStillSelected()) launch { reloadCurrentStream() }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                // A live stream should not normally finish. Treat ENDED as a disconnect.
+                if (playbackState == Player.STATE_ENDED && isStillSelected()) {
+                    launch { reloadCurrentStream() }
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                // Respect an explicit pause/play action from the PlayerView controls.
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
+                    playbackRequested = playWhenReady
+                }
             }
         }
         player.addListener(listener)
         try {
             while (isStillSelected()) {
                 delay(1_000L)
-                if (!isStillSelected() || !player.playWhenReady) {
+                if (!isStillSelected()) {
                     bufferingSince = 0L
                     idleSince = 0L
                     positionStuckSince = 0L
@@ -749,6 +766,7 @@ private fun SafaTvMainApp() {
                                             .background(if(i==selected) Color(0xCC087F95) else Color(0x88416D7A))
                                             .clickable {
                                                 selected=i
+                                                playbackRequested=true
                                                 setChannelQuality(channelQuality[c.streamUrl] ?: "خودکار")
                                                 try { player.setMediaItem(MediaItem.fromUri(c.streamUrl)); player.prepare(); player.playWhenReady=true }
                                                 catch (_: Exception) { status="نشانی این شبکه معتبر نیست." }
