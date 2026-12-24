@@ -163,6 +163,8 @@ class ScreenRecordingService : Service() {
         )
         recorder.start()
         started = true
+        getSharedPreferences("safa_recording_state", MODE_PRIVATE)
+            .edit().putBoolean("active", true).apply()
         startPlaybackAudioCapture()
     }
 
@@ -274,6 +276,8 @@ class ScreenRecordingService : Service() {
     }
 
     private fun stopRecording() {
+        getSharedPreferences("safa_recording_state", MODE_PRIVATE)
+            .edit().putBoolean("active", false).apply()
         audioCaptureRunning = false
         try { audioRecord?.stop() } catch (_: Exception) {}
         try { audioThread?.join(1500) } catch (_: Exception) {}
@@ -308,8 +312,16 @@ class ScreenRecordingService : Service() {
         outputUri?.let { uri ->
             if (Build.VERSION.SDK_INT >= 29) {
                 runCatching {
-                    val values = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+                    val nowSeconds = System.currentTimeMillis() / 1000L
+                    val values = ContentValues().apply {
+                        put(MediaStore.Video.Media.IS_PENDING, 0)
+                        put(MediaStore.Video.Media.DATE_ADDED, nowSeconds)
+                        put(MediaStore.Video.Media.DATE_MODIFIED, nowSeconds)
+                        put(MediaStore.Video.Media.TITLE, "SAFA TV")
+                        put(MediaStore.Video.Media.DESCRIPTION, "ضبط صفحه SAFA TV")
+                    }
                     contentResolver.update(uri, values, null, null)
+                    contentResolver.notifyChange(uri, null)
                 }
             }
         }
