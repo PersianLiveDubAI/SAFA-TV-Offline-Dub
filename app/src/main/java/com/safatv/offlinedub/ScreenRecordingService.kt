@@ -10,13 +10,10 @@ import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaRecorder
-import android.media.AudioRecord
-import android.media.AudioFormat
-import android.media.AudioAttributes
-import android.media.AudioPlaybackCaptureConfiguration
-import java.io.FileOutputStream
-import com.naman14.androidlame.AndroidLame
-import com.naman14.androidlame.LameBuilder
+import android.media.MediaExtractor
+import android.media.MediaMuxer
+import android.media.MediaFormat
+import android.media.MediaCodec
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -52,9 +49,7 @@ class ScreenRecordingService : Service() {
     private var outputUri: Uri? = null
     private var outputDescriptor: android.os.ParcelFileDescriptor? = null
     private var started = false
-    @Volatile private var audioCaptureRunning = false
-    private var audioRecord: AudioRecord? = null
-    private var audioThread: Thread? = null
+    private var audioCapture: PlaybackAudioMp4Capture? = null
     private var audioFile: File? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -168,122 +163,98 @@ class ScreenRecordingService : Service() {
         startPlaybackAudioCapture()
     }
 
-    /**
-     * Captures the audible app playback mix (TV + dubbed speech where Android permits
-     * playback capture) and encodes it as a genuine MPEG Layer III file using LAME.
-     * Android's playback-capture restrictions still apply to protected/excluded audio.
-     */
+    /** Capture the actual audible playback mix as AAC for the final MP4. */
     private fun startPlaybackAudioCapture() {
         if (Build.VERSION.SDK_INT < 29 || checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
             != android.content.pm.PackageManager.PERMISSION_GRANTED) return
         try {
-            val config = AudioPlaybackCaptureConfiguration.Builder(projection!!)
-                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                .addMatchingUsage(AudioAttributes.USAGE_GAME)
-                .addMatchingUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
-                .addMatchingUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                .build()
-            val format = AudioFormat.Builder()
-                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setSampleRate(48_000)
-                .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
-                .build()
-            val minSize = AudioRecord.getMinBufferSize(
-                48_000, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(16_384)
-            val record = AudioRecord.Builder()
-                .setAudioFormat(format)
-                .setBufferSizeInBytes(minSize * 2)
-                .setAudioPlaybackCaptureConfig(config)
-                .build()
             val musicDir = getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: filesDir
             if (!musicDir.exists()) musicDir.mkdirs()
-            audioFile = File(musicDir, "SAFA-TV-Audio-${System.currentTimeMillis()}.mp3")
-            val encoder = LameBuilder()
-                .setInSampleRate(48_000)
-                .setOutSampleRate(48_000)
-                .setOutChannels(2)
-                .setOutBitrate(128)
-                .setQuality(5)
-                .build()
-            audioRecord = record
-            audioCaptureRunning = true
-            record.startRecording()
-            audioThread = Thread({
-                var successful = false
-                try {
-                    FileOutputStream(audioFile!!).use { out ->
-                        val pcmBytes = ByteArray(minSize)
-                        val mp3Bytes = ByteArray(32_768)
-                        while (audioCaptureRunning) {
-                            val count = record.read(pcmBytes, 0, pcmBytes.size)
-                            if (count > 0) {
-                                val evenCount = count - (count % 4) // complete 16-bit stereo frames only
-                                val pcm = ShortArray(evenCount / 2)
-                                var j = 0
-                                var i = 0
-                                while (i < evenCount) {
-                                    val lo = pcmBytes[i].toInt() and 0xff
-                                    val hi = pcmBytes[i + 1].toInt()
-                                    pcm[j++] = ((hi shl 8) or lo).toShort()
-                                    i += 2
-                                }
-                                val samplesPerChannel = pcm.size / 2
-                                if (samplesPerChannel > 0) {
-                                    val leftChannel = ShortArray(samplesPerChannel)
-                                    val rightChannel = ShortArray(samplesPerChannel)
-
-                                    for (sample in 0 until samplesPerChannel) {
-                                        leftChannel[sample] = pcm[sample * 2]
-                                        rightChannel[sample] = pcm[sample * 2 + 1]
-                                    }
-
-                                    val encoded = encoder.encode(
-                                        leftChannel,
-                                        rightChannel,
-                                        samplesPerChannel,
-                                        mp3Bytes
-                                    )
-
-                                    if (encoded > 0) {
-                                        out.write(mp3Bytes, 0, encoded)
-                                    }
-                                }
-                            } else if (count < 0) {
-                                if (audioCaptureRunning) throw IllegalStateException("خطای دریافت صدای پخش: $count")
-                                break
-                            }
-                        }
-                        val flushed = encoder.flush(mp3Bytes)
-                        if (flushed > 0) out.write(mp3Bytes, 0, flushed)
-                        out.flush()
-                    }
-                    successful = audioFile?.length()?.let { it > 0L } == true
-                } catch (_: Exception) {
-                    runCatching { audioFile?.delete() }
-                } finally {
-                    runCatching { encoder.close() }
-                    if (!successful) runCatching { audioFile?.delete() }
-                }
-            }, "Safa-MP3-Capture").apply { isDaemon = true; start() }
+            audioFile = File(musicDir, "SAFA-TV-Audio-${System.currentTimeMillis()}.mp4")
+            audioCapture = PlaybackAudioMp4Capture(projection!!, audioFile!!).also { it.start() }
         } catch (_: Exception) {
-            audioCaptureRunning = false
-            runCatching { audioRecord?.release() }
-            audioRecord = null
-            runCatching { audioFile?.delete() }
+            audioCapture?.stop()
+            audioCapture = null
+            audioFile?.delete()
             audioFile = null
+        }
+    }
+
+    /** Merge the screen video and captured AAC playback into one MP4 container. */
+    private fun mergeAudioIntoVideo(audio: File): Boolean {
+        val merged = File(cacheDir, "safa-merged-${System.currentTimeMillis()}.mp4")
+        val videoExtractor = MediaExtractor()
+        val audioExtractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        return try {
+            val videoUri = outputUri
+            if (videoUri != null) videoExtractor.setDataSource(this, videoUri, null)
+            else videoExtractor.setDataSource(outputFile!!.absolutePath)
+            audioExtractor.setDataSource(audio.absolutePath)
+            muxer = MediaMuxer(merged.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val videoMap = mutableMapOf<Int, Int>()
+            for (i in 0 until videoExtractor.trackCount) {
+                val format = videoExtractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/")) videoMap[i] = muxer.addTrack(format)
+            }
+            var audioTrack = -1
+            var audioSourceTrack = -1
+            for (i in 0 until audioExtractor.trackCount) {
+                val format = audioExtractor.getTrackFormat(i)
+                if ((format.getString(MediaFormat.KEY_MIME) ?: "").startsWith("audio/")) {
+                    audioTrack = muxer.addTrack(format)
+                    audioSourceTrack = i
+                    audioExtractor.selectTrack(i)
+                    break
+                }
+            }
+            if (videoMap.isEmpty() || audioTrack < 0 || audioSourceTrack < 0) return false
+            videoMap.keys.forEach { videoExtractor.selectTrack(it) }
+            muxer.start()
+            val buffer = java.nio.ByteBuffer.allocate(1 shl 20)
+            val info = MediaCodec.BufferInfo()
+            fun copySamples(extractor: MediaExtractor, map: Map<Int, Int>) {
+                while (true) {
+                    val sourceTrack = extractor.sampleTrackIndex
+                    if (sourceTrack < 0) break
+                    val destTrack = map[sourceTrack] ?: break
+                    buffer.clear()
+                    val size = extractor.readSampleData(buffer, 0)
+                    if (size < 0) break
+                    info.set(0, size, extractor.sampleTime, extractor.sampleFlags)
+                    muxer!!.writeSampleData(destTrack, buffer, info)
+                    extractor.advance()
+                }
+            }
+            copySamples(videoExtractor, videoMap)
+            copySamples(audioExtractor, mapOf(audioSourceTrack to audioTrack))
+            true
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { muxer?.stop() }; runCatching { muxer?.release() }
+            runCatching { videoExtractor.release() }; runCatching { audioExtractor.release() }
+            if (merged.exists()) {
+                if (merged.length() > 0L) {
+                    try {
+                        if (outputUri != null) {
+                            contentResolver.openOutputStream(outputUri!!, "w")!!.use { out -> merged.inputStream().use { it.copyTo(out) } }
+                        } else {
+                            merged.copyTo(outputFile!!, overwrite = true)
+                        }
+                    } catch (_: Exception) { merged.delete() }
+                }
+                merged.delete()
+            }
         }
     }
 
     private fun stopRecording() {
         getSharedPreferences("safa_recording_state", MODE_PRIVATE)
             .edit().putBoolean("active", false).apply()
-        audioCaptureRunning = false
-        try { audioRecord?.stop() } catch (_: Exception) {}
-        try { audioThread?.join(1500) } catch (_: Exception) {}
-        try { audioRecord?.release() } catch (_: Exception) {}
-        audioRecord = null
-        audioThread = null
+        try { audioCapture?.stop() } catch (_: Exception) {}
+        audioCapture = null
         val hadStarted = started
         var validOutput = hadStarted
         try {
@@ -291,6 +262,17 @@ class ScreenRecordingService : Service() {
         } catch (_: Exception) {
             validOutput = false
         }
+        // The video file must be finalized before MediaExtractor can read it.
+        try { outputDescriptor?.close() } catch (_: Exception) {}
+        outputDescriptor = null
+        if (validOutput && audioFile?.exists() == true && audioFile!!.length() > 0L) {
+            if (!mergeAudioIntoVideo(audioFile!!)) validOutput = false
+        } else {
+            // Keep the video if Android or the source player disallows playback capture.
+            // In that case the result remains video-only and must be reported as such during testing.
+        }
+        audioFile?.delete()
+        audioFile = null
         if (!validOutput) {
             outputUri?.let { runCatching { contentResolver.delete(it, null, null) } }
             outputFile?.let { runCatching { it.delete() } }
@@ -307,8 +289,6 @@ class ScreenRecordingService : Service() {
         projectionCallback = null
         try { projection?.stop() } catch (_: Exception) {}
         projection = null
-        try { outputDescriptor?.close() } catch (_: Exception) {}
-        outputDescriptor = null
         outputUri?.let { uri ->
             if (Build.VERSION.SDK_INT >= 29) {
                 runCatching {
@@ -348,7 +328,7 @@ class ScreenRecordingService : Service() {
         }
         return builder
             .setContentTitle("ضبط صفحه فعال است")
-            .setContentText("در حال ذخیره ویدئوی MP4 و صدای پخش MP3؛ برای توقف وارد SAFA TV شوید.")
+            .setContentText("در حال ذخیره تصویر و صدای پخش در یک فایل MP4؛ برای توقف وارد SAFA TV شوید.")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setOngoing(true)
             .build()
