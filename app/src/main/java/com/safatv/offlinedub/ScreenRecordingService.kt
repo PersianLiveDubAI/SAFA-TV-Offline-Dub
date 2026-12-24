@@ -10,6 +10,13 @@ import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaRecorder
+import android.media.AudioRecord
+import android.media.AudioFormat
+import android.media.AudioAttributes
+import android.media.AudioPlaybackCaptureConfiguration
+import java.io.FileOutputStream
+import com.naman14.androidlame.AndroidLame
+import com.naman14.androidlame.LameBuilder
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -45,6 +52,10 @@ class ScreenRecordingService : Service() {
     private var outputUri: Uri? = null
     private var outputDescriptor: android.os.ParcelFileDescriptor? = null
     private var started = false
+    @Volatile private var audioCaptureRunning = false
+    private var audioRecord: AudioRecord? = null
+    private var audioThread: Thread? = null
+    private var audioFile: File? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -152,9 +163,107 @@ class ScreenRecordingService : Service() {
         )
         recorder.start()
         started = true
+        startPlaybackAudioCapture()
+    }
+
+    /**
+     * Captures the audible app playback mix (TV + dubbed speech where Android permits
+     * playback capture) and encodes it as a genuine MPEG Layer III file using LAME.
+     * Android's playback-capture restrictions still apply to protected/excluded audio.
+     */
+    private fun startPlaybackAudioCapture() {
+        if (Build.VERSION.SDK_INT < 29 || checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+            != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        try {
+            val config = AudioPlaybackCaptureConfiguration.Builder(projection!!)
+                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                .addMatchingUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                .addMatchingUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                .build()
+            val format = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(48_000)
+                .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+                .build()
+            val minSize = AudioRecord.getMinBufferSize(
+                48_000, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(16_384)
+            val record = AudioRecord.Builder()
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(minSize * 2)
+                .setAudioPlaybackCaptureConfig(config)
+                .build()
+            val musicDir = getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: filesDir
+            if (!musicDir.exists()) musicDir.mkdirs()
+            audioFile = File(musicDir, "SAFA-TV-Audio-${System.currentTimeMillis()}.mp3")
+            val encoder = LameBuilder()
+                .setInSampleRate(48_000)
+                .setOutSampleRate(48_000)
+                .setOutChannels(2)
+                .setOutBitrate(128)
+                .setQuality(5)
+                .build()
+            audioRecord = record
+            audioCaptureRunning = true
+            record.startRecording()
+            audioThread = Thread({
+                var successful = false
+                try {
+                    FileOutputStream(audioFile!!).use { out ->
+                        val pcmBytes = ByteArray(minSize)
+                        val mp3Bytes = ByteArray(32_768)
+                        while (audioCaptureRunning) {
+                            val count = record.read(pcmBytes, 0, pcmBytes.size)
+                            if (count > 0) {
+                                val evenCount = count - (count % 4) // complete 16-bit stereo frames only
+                                val pcm = ShortArray(evenCount / 2)
+                                var j = 0
+                                var i = 0
+                                while (i < evenCount) {
+                                    val lo = pcmBytes[i].toInt() and 0xff
+                                    val hi = pcmBytes[i + 1].toInt()
+                                    pcm[j++] = ((hi shl 8) or lo).toShort()
+                                    i += 2
+                                }
+                                val samplesPerChannel = pcm.size / 2
+                                if (samplesPerChannel > 0) {
+                                    val encoded = encoder.encodeBufferInterleaved(pcm, samplesPerChannel, mp3Bytes)
+                                    if (encoded > 0) out.write(mp3Bytes, 0, encoded)
+                                }
+                            } else if (count < 0) {
+                                if (audioCaptureRunning) throw IllegalStateException("خطای دریافت صدای پخش: $count")
+                                break
+                            }
+                        }
+                        val flushed = encoder.flush(mp3Bytes)
+                        if (flushed > 0) out.write(mp3Bytes, 0, flushed)
+                        out.flush()
+                    }
+                    successful = audioFile?.length()?.let { it > 0L } == true
+                } catch (_: Exception) {
+                    runCatching { audioFile?.delete() }
+                } finally {
+                    runCatching { encoder.close() }
+                    if (!successful) runCatching { audioFile?.delete() }
+                }
+            }, "Safa-MP3-Capture").apply { isDaemon = true; start() }
+        } catch (_: Exception) {
+            audioCaptureRunning = false
+            runCatching { audioRecord?.release() }
+            audioRecord = null
+            runCatching { audioFile?.delete() }
+            audioFile = null
+        }
     }
 
     private fun stopRecording() {
+        audioCaptureRunning = false
+        try { audioRecord?.stop() } catch (_: Exception) {}
+        try { audioThread?.join(1500) } catch (_: Exception) {}
+        try { audioRecord?.release() } catch (_: Exception) {}
+        audioRecord = null
+        audioThread = null
         val hadStarted = started
         var validOutput = hadStarted
         try {
@@ -211,7 +320,7 @@ class ScreenRecordingService : Service() {
         }
         return builder
             .setContentTitle("ضبط صفحه فعال است")
-            .setContentText("برای توقف ضبط، وارد منوی SAFA TV شوید.")
+            .setContentText("در حال ذخیره ویدئوی MP4 و صدای پخش MP3؛ برای توقف وارد SAFA TV شوید.")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setOngoing(true)
             .build()

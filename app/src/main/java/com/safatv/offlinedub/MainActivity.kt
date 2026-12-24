@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -70,6 +71,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
@@ -110,31 +112,113 @@ private fun SafaTheme(content: @Composable () -> Unit) {
 @Composable
 private fun SafaTvApp() {
     val context = LocalContext.current
-    var unlocked by remember { mutableStateOf(context.getSharedPreferences("safa_activation", android.content.Context.MODE_PRIVATE).getBoolean("unlocked", false)) }
-    if (unlocked) {
-        SafaTvMainApp()
+    var trusted by remember { mutableStateOf(AppIntegrity.isTrusted(context)) }
+    var activationState by remember { mutableStateOf(ActivationManager.state(context)) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            activationState = ActivationManager.state(context)
+            trusted = AppIntegrity.isTrusted(context)
+        }
+    }
+    if (!trusted) {
+        Column(
+            Modifier.fillMaxSize().background(Navy).padding(28.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("نسخه برنامه معتبر نیست", color = Gold, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(12.dp))
+            Text("این نسخه با امضای ناشر اصلی مطابقت ندارد. نسخه اصلی SAFA TV را نصب کنید.", color = Pale, textAlign = TextAlign.Center)
+        }
+    } else if (activationState.activated || !activationState.expired) {
+        Box(Modifier.fillMaxSize()) {
+            SafaTvMainApp()
+            if (!activationState.activated) {
+                TrialNotice(
+                    days = activationState.remainingDays,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
+            }
+        }
     } else {
-        ActivationScreen(onActivated = {
-            context.getSharedPreferences("safa_activation", android.content.Context.MODE_PRIVATE).edit().putBoolean("unlocked", true).apply()
-            unlocked = true
-        })
+        ActivationScreen(
+            deviceId = activationState.deviceId,
+            onActivated = { code ->
+                val ok = ActivationManager.activate(context, code)
+                activationState = ActivationManager.state(context)
+                ok
+            }
+        )
     }
 }
 
 @Composable
-private fun ActivationScreen(onActivated: () -> Unit) {
-    var password by remember { mutableStateOf("") }
+private fun TrialNotice(days: Int, modifier: Modifier = Modifier) {
+    // Visible, non-blocking trial reminder. It does not cover the playback controls.
+    Surface(
+        modifier = modifier.padding(top = 8.dp),
+        color = Color(0xE6123440),
+        contentColor = Pale,
+        shape = RoundedCornerShape(18.dp),
+        tonalElevation = 6.dp
+    ) {
+        Text(
+            text = if (days <= 1) "نسخه آزمایشی: کمتر از یک روز باقی مانده" else "نسخه آزمایشی رایگان: $days روز باقی مانده",
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+            color = Gold,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+@Composable
+private fun ActivationScreen(deviceId: String, onActivated: (String) -> Boolean) {
+    val context = LocalContext.current
+    var code by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF1596A8), Color(0xFF08677A), Navy))).padding(28.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        Modifier.fillMaxSize().background(
+            Brush.verticalGradient(listOf(Color(0xFF1596A8), Color(0xFF08677A), Navy))
+        ).padding(28.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
         Text("فعال‌سازی صفا تی‌وی", color = Gold, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(10.dp))
+        Text("دوره رایگان پنج‌روزه به پایان رسیده است.", color = Pale, fontSize = 15.sp)
         Spacer(Modifier.height(12.dp))
-        Text("برای ورود، رمز فعال‌سازی را وارد کنید.", color = Pale, fontSize = 14.sp)
-        Spacer(Modifier.height(14.dp))
-        OutlinedTextField(value = password, onValueChange = { password = it; error = "" }, singleLine = true,
-            label = { Text("رمز فعال‌سازی") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-        if (error.isNotBlank()) Text(error, color = Color(0xFFFF7777), fontSize = 13.sp)
+        Text("شناسه دستگاه:", color = Gold, fontWeight = FontWeight.Bold)
+        SelectionContainer { Text(deviceId, color = Pale, textAlign = TextAlign.Center) }
         Spacer(Modifier.height(12.dp))
-        Button(onClick = { if (password == "۱۴۰۰safatv۱۴۰۰") onActivated() else error = "رمز فعال‌سازی نادرست است." }) { Text("فعال‌سازی") }
+        OutlinedTextField(
+            value = code, onValueChange = { code = it; error = "" },
+            singleLine = true, label = { Text("کد فعال‌سازی") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii)
+        )
+        if (error.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(error, color = Color(0xFFFF7777), fontSize = 13.sp)
+        }
+        Spacer(Modifier.height(12.dp))
+        Button(onClick = {
+            error = if (onActivated(code.trim())) "" else "کد نامعتبر است یا برای این دستگاه صادر نشده."
+        }) { Text("فعال‌سازی") }
+        Spacer(Modifier.height(18.dp))
+        Text("پس از پایان ۵ روز رایگان، برای دریافت کد فعال‌سازی در تلگرام پیام دهید:", color = Pale, fontSize = 13.sp)
+        Row(
+            modifier = Modifier.clickable {
+                runCatching {
+                    context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse("https://t.me/Tnhabrayto")))
+                }
+            }.padding(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(Icons.Default.Send, contentDescription = "آیکن تلگرام", tint = Color(0xFF29A9EB), modifier = Modifier.size(16.dp))
+            Text("تلگرام: @Tnhabrayto", color = Gold, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        }
     }
 }
 
@@ -158,12 +242,19 @@ private fun SafaTvMainApp() {
             }
         }
     }
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val manager = context.getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+            screenCaptureLauncher.launch(manager.createScreenCaptureIntent())
+        }
+    }
     val pcmTapProcessor = remember { TeeAudioProcessor(PlayerAudioTapAudioBufferSink()) }
     val player = remember {
-        // Balanced live-TV buffering: avoid the very long startup delay while retaining
-        // enough reserve to absorb short bandwidth drops.
+        // Adaptive live-TV buffering: start sooner, then keep a larger reserve for weak networks.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(30_000, 90_000, 8_000, 20_000)
+            .setBufferDurationsMs(20_000, 120_000, 4_000, 12_000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -436,15 +527,20 @@ private fun SafaTvMainApp() {
                                         onClick = { showSubtitles = !showSubtitles; safaMenuExpanded = false }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("شروع ضبط ویدئویی صفحه") },
+                                        text = { Text("شروع ضبط ویدئو + صدای شبکه و دوبله") },
                                         onClick = {
                                             safaMenuExpanded = false
-                                            val manager = context.getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
-                                            screenCaptureLauncher.launch(manager.createScreenCaptureIntent())
+                                            if (android.os.Build.VERSION.SDK_INT >= 29 &&
+                                                context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                                audioPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                                            } else {
+                                                val manager = context.getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+                                                screenCaptureLauncher.launch(manager.createScreenCaptureIntent())
+                                            }
                                         }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("توقف ضبط صفحه") },
+                                        text = { Text("توقف ضبط") },
                                         onClick = {
                                             safaMenuExpanded = false
                                             context.startService(android.content.Intent(context, ScreenRecordingService::class.java).apply {
@@ -650,15 +746,20 @@ private fun SafaTvMainApp() {
                                                 }
                                             )
                                             DropdownMenuItem(
-                                                text = { Text("شروع ضبط ویدئویی صفحه") },
+                                                text = { Text("شروع ضبط ویدئو + صدای شبکه و دوبله") },
                                                 onClick = {
                                                     safaMenuExpanded = false
-                                                    val manager = context.getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
-                                                    screenCaptureLauncher.launch(manager.createScreenCaptureIntent())
+                                                    if (android.os.Build.VERSION.SDK_INT >= 29 &&
+                                                        context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                                        audioPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                                                    } else {
+                                                        val manager = context.getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+                                                        screenCaptureLauncher.launch(manager.createScreenCaptureIntent())
+                                                    }
                                                 }
                                             )
                                             DropdownMenuItem(
-                                                text = { Text("توقف ضبط صفحه") },
+                                                text = { Text("توقف ضبط") },
                                                 onClick = {
                                                     safaMenuExpanded = false
                                                     context.startService(android.content.Intent(context, ScreenRecordingService::class.java).apply {

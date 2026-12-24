@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -171,7 +172,7 @@ fun OfflineLanguageTools(
     var translatedText by remember { mutableStateOf("") }
     var geminiKey by remember { mutableStateOf("") }
     var geminiKeys by remember { mutableStateOf(listOf<String>()) }
-    val geminiKeyInputs = remember { mutableStateListOf("", "", "", "", "") }
+    val geminiKeyInputs = remember { mutableStateListOf("", "", "", "", "", "", "", "", "", "") }
     var geminiKeyStatus by remember { mutableStateOf("کلید Gemini تنظیم نشده؛ ترجمه آفلاین فعال می‌ماند.") }
     var useGemini by remember { mutableStateOf(false) }
     var testingGemini by remember { mutableStateOf(false) }
@@ -308,9 +309,9 @@ fun OfflineLanguageTools(
 
     LaunchedEffect(Unit) {
         try {
-            geminiKeys = loadGeminiApiKeys(context).take(5)
+            geminiKeys = loadGeminiApiKeys(context).take(10)
             geminiKey = geminiKeys.firstOrNull().orEmpty()
-            geminiKeys.forEachIndexed { index, value -> geminiKeyInputs[index] = value }
+            geminiKeyInputs.indices.forEach { index -> geminiKeyInputs[index] = "" }
             useGemini = geminiKeys.isNotEmpty() &&
                 context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).getBoolean("enabled", false)
             onGeminiToggle(useGemini)
@@ -905,48 +906,99 @@ fun OfflineLanguageTools(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Text("کلید شخصی Gemini (اختیاری)", color = OfflineGold, fontSize = 14.sp)
+        Text("کلیدهای شخصی Gemini (حداکثر ۱۰ کلید)", color = OfflineGold, fontSize = 14.sp)
+        Text(
+            "کلید ذخیره‌شده قابل ویرایش نیست؛ برای تغییر، ابتدا همان کلید را حذف و سپس کلید جدید را وارد کنید.",
+            color = OfflineSoft, fontSize = 11.sp
+        )
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            (0 until 5).forEach { index ->
-                OutlinedTextField(
-                    value = geminiKeyInputs[index],
-                    onValueChange = { geminiKeyInputs[index] = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("کلید AI شماره ${index + 1}") },
-                    placeholder = { Text(if (geminiKeys.getOrNull(index).isNullOrBlank()) "کلید API شماره ${index + 1} (اختیاری)" else "کلید ${index + 1} ذخیره شده؛ برای جایگزینی وارد کنید") },
-                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Password)
-                )
+            (0 until 10).forEach { index ->
+                if (index < geminiKeys.size) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = "••••••••••••••••",
+                            onValueChange = {},
+                            readOnly = true,
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            label = { Text("کلید AI شماره ${index + 1} — ذخیره‌شده") },
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()
+                        )
+                        OutlinedButton(onClick = {
+                            runCatching {
+                                val updated = geminiKeys.filterIndexed { keyIndex, _ -> keyIndex != index }
+                                if (updated.isEmpty()) clearGeminiApiKey(context)
+                                else saveGeminiApiKeys(context, updated)
+                                geminiKeys = updated
+                                geminiKey = updated.firstOrNull().orEmpty()
+                                geminiKeyInputs.indices.forEach { geminiKeyInputs[it] = "" }
+                                useGemini = false
+                                context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE)
+                                    .edit().putBoolean("enabled", false).commit()
+                                onGeminiToggle(false)
+                                geminiKeyStatus = "کلید شماره ${index + 1} حذف شد."
+                                onGeminiStateChange(updated.isNotEmpty(), false, geminiKeyStatus)
+                            }.onFailure {
+                                geminiKeyStatus = "حذف کلید ناموفق بود: ${it.localizedMessage}"
+                            }
+                        }) {
+                            Icon(Icons.Default.Delete, contentDescription = "حذف کلید ${index + 1}")
+                            Text("حذف")
+                        }
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = geminiKeyInputs[index],
+                        onValueChange = { geminiKeyInputs[index] = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("کلید AI شماره ${index + 1}") },
+                        placeholder = { Text("کلید API جدید (اختیاری)") },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Password)
+                    )
+                }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Button(onClick = {
-                val candidates = geminiKeyInputs.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(5)
-                if (candidates.isEmpty()) geminiKeyStatus = "حداقل یک کلید API وارد کنید."
-                else runCatching {
+                val additions = geminiKeyInputs.map { it.trim() }.filter { it.isNotBlank() }
+                val candidates = (geminiKeys + additions).distinct().take(10)
+                if (candidates.size == geminiKeys.size) {
+                    geminiKeyStatus = if (geminiKeys.size >= 10) "ظرفیت ۱۰ کلید تکمیل است." else "یک کلید جدید وارد کنید."
+                } else runCatching {
                     saveGeminiApiKeys(context, candidates)
                     context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).edit().putBoolean("enabled", false).commit()
                     geminiKeys = candidates
                     geminiKey = candidates.first()
-                    geminiKeyInputs.indices.forEach { index -> geminiKeyInputs[index] = candidates.getOrNull(index).orEmpty() }
+                    geminiKeyInputs.indices.forEach { index -> geminiKeyInputs[index] = "" }
                     useGemini = false
                     onGeminiToggle(false)
-                    geminiKeyStatus = "${candidates.size} کلید AI به‌صورت رمزگذاری‌شده ذخیره شد؛ هنگام اتصال، کلیدها به‌ترتیب و خودکار امتحان می‌شوند."
+                    geminiKeyStatus = "${candidates.size} کلید AI به‌صورت رمزگذاری‌شده ذخیره شد. برای تغییر هر کلید، ابتدا آن را حذف کنید."
                     onGeminiStateChange(true, false, geminiKeyStatus)
-                }.onFailure { geminiKeyStatus = "ذخیره کلیدها ناموفق بود: ${it.localizedMessage}"; onGeminiStateChange(geminiKeys.isNotEmpty(), useGemini, geminiKeyStatus) }
-            }) { Text("ذخیره کلیدها") }
+                }.onFailure {
+                    geminiKeyStatus = "ذخیره کلیدها ناموفق بود: ${it.localizedMessage}"
+                    onGeminiStateChange(geminiKeys.isNotEmpty(), useGemini, geminiKeyStatus)
+                }
+            }, enabled = geminiKeys.size < 10) { Text("ذخیره کلیدهای جدید") }
             OutlinedButton(onClick = {
                 runCatching {
                     clearGeminiApiKey(context)
                     geminiKey = ""
                     geminiKeys = emptyList()
-                    geminiKeyInputs.indices.forEach { geminiKeyInputs[it] = "" }
+                    geminiKeyInputs.indices.forEach { index -> geminiKeyInputs[index] = "" }
                     useGemini = false
                     onGeminiToggle(false)
                     geminiKeyStatus = "همه کلیدها حذف شدند؛ حالت آفلاین در دسترس است."
                     onGeminiStateChange(false, false, geminiKeyStatus)
-                }.onFailure { geminiKeyStatus = "حذف کلیدها ناموفق بود."; onGeminiStateChange(geminiKeys.isNotEmpty(), useGemini, geminiKeyStatus) }
+                }.onFailure {
+                    geminiKeyStatus = "حذف کلیدها ناموفق بود."
+                    onGeminiStateChange(geminiKeys.isNotEmpty(), useGemini, geminiKeyStatus)
+                }
             }, enabled = geminiKeys.isNotEmpty()) { Text("حذف همه") }
         }
         OutlinedButton(
@@ -1415,7 +1467,7 @@ private fun getGeminiEncryptionKey(): SecretKey {
 }
 
 private fun saveGeminiApiKeys(context: Context, apiKeys: List<String>) {
-    require(apiKeys.isNotEmpty() && apiKeys.size <= 5) { "تعداد کلیدها باید بین ۱ تا ۵ باشد." }
+    require(apiKeys.isNotEmpty() && apiKeys.size <= 10) { "تعداد کلیدها باید بین ۱ تا ۱۰ باشد." }
     val payload = org.json.JSONArray(apiKeys).toString()
     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
     cipher.init(Cipher.ENCRYPT_MODE, getGeminiEncryptionKey())
@@ -1437,7 +1489,7 @@ private fun loadGeminiApiKeys(context: Context): List<String> {
         cipher.init(Cipher.DECRYPT_MODE, getGeminiEncryptionKey(), GCMParameterSpec(128, Base64.decode(ivText, Base64.NO_WRAP)))
         val payload = String(cipher.doFinal(Base64.decode(encrypted, Base64.NO_WRAP)), Charsets.UTF_8)
         val array = org.json.JSONArray(payload)
-        return (0 until array.length()).map { array.getString(it) }.filter { it.isNotBlank() }.take(5)
+        return (0 until array.length()).map { array.getString(it) }.filter { it.isNotBlank() }.take(10)
     }
     val legacy = loadGeminiApiKey(context)
     return if (legacy.isBlank()) emptyList() else listOf(legacy)
