@@ -345,7 +345,110 @@ private fun SafaTvMainApp() {
     var search by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("برای افزودن شبکه، فایل یا پوشه M3U را انتخاب کنید.") }
+    // Auto-reload is global for every channel and remains enabled across app restarts.
+    var autoReloadEnabled by remember {
+        mutableStateOf(context.getSharedPreferences("safa_tv_playback", android.content.Context.MODE_PRIVATE)
+            .getBoolean("auto_reload", true))
+    }
+    fun setAutoReloadEnabled(enabled: Boolean) {
+        autoReloadEnabled = enabled
+        context.getSharedPreferences("safa_tv_playback", android.content.Context.MODE_PRIVATE)
+            .edit().putBoolean("auto_reload", enabled).apply()
+    }
     var loading by remember { mutableStateOf(false) }
+
+    // Recover immediately from explicit player errors and from streams stuck buffering.
+    // The effect is scoped to the selected URL, so retries from an old channel cannot
+    // interrupt a channel the user has selected in the meantime.
+    LaunchedEffect(player, autoReloadEnabled, selected, channels) {
+        val streamUrl = channels.getOrNull(selected)?.streamUrl
+        if (!autoReloadEnabled || streamUrl.isNullOrBlank()) return@LaunchedEffect
+
+        var lastRetryAt = 0L
+        var bufferingSince = 0L
+        var idleSince = 0L
+        var positionStuckSince = 0L
+        var lastPosition = -1L
+        fun isStillSelected(): Boolean = autoReloadEnabled &&
+            channels.getOrNull(selected)?.streamUrl == streamUrl
+
+        suspend fun reloadCurrentStream() {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (!isStillSelected() || now - lastRetryAt < 4_000L) return
+            lastRetryAt = now
+            runCatching {
+                player.setMediaItem(MediaItem.fromUri(streamUrl))
+                player.prepare()
+                player.playWhenReady = true
+            }
+        }
+
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                // Do not wait for a manual tap on the channel: restart as soon as the
+                // player reports a failed request/decoder/stream connection.
+                if (player.playWhenReady) launch { reloadCurrentStream() }
+            }
+        }
+        player.addListener(listener)
+        try {
+            while (isStillSelected()) {
+                delay(1_000L)
+                if (!isStillSelected() || !player.playWhenReady) {
+                    bufferingSince = 0L
+                    idleSince = 0L
+                    positionStuckSince = 0L
+                    lastPosition = -1L
+                    continue
+                }
+                val now = android.os.SystemClock.elapsedRealtime()
+                when (player.playbackState) {
+                    Player.STATE_BUFFERING -> {
+                        if (bufferingSince == 0L) bufferingSince = now
+                        idleSince = 0L
+                        // Some providers stop responding without returning an HTTP error.
+                        if (now - bufferingSince >= 15_000L) {
+                            reloadCurrentStream()
+                            bufferingSince = now
+                        }
+                    }
+                    Player.STATE_IDLE -> {
+                        if (idleSince == 0L) idleSince = now
+                        bufferingSince = 0L
+                        if (now - idleSince >= 3_000L) {
+                            reloadCurrentStream()
+                            idleSince = now
+                        }
+                    }
+                    else -> {
+                        bufferingSince = 0L
+                        idleSince = 0L
+                    }
+                }
+                // Catch rare providers that leave the player READY but stop advancing
+                // the media clock while playback is expected to be running.
+                if (player.isPlaying) {
+                    val position = player.currentPosition
+                    if (position == lastPosition) {
+                        if (positionStuckSince == 0L) positionStuckSince = now
+                        if (now - positionStuckSince >= 20_000L) {
+                            reloadCurrentStream()
+                            positionStuckSince = now
+                        }
+                    } else {
+                        lastPosition = position
+                        positionStuckSince = 0L
+                    }
+                } else {
+                    lastPosition = player.currentPosition
+                    positionStuckSince = 0L
+                }
+            }
+        } finally {
+            player.removeListener(listener)
+        }
+    }
+
     var tab by remember { mutableStateOf(false) }
     var full by remember { mutableStateOf(false) }
     var offlineDub by remember { mutableStateOf(false) }
@@ -525,6 +628,13 @@ private fun SafaTvMainApp() {
                                     DropdownMenuItem(
                                         text = { Text(if (showSubtitles) "زیرنویس: روشن" else "زیرنویس: خاموش") },
                                         onClick = { showSubtitles = !showSubtitles; safaMenuExpanded = false }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (autoReloadEnabled) "بارگذاری خودکار: روشن ✓" else "بارگذاری خودکار: خاموش") },
+                                        onClick = {
+                                            setAutoReloadEnabled(!autoReloadEnabled)
+                                            safaMenuExpanded = false
+                                        }
                                     )
                                     DropdownMenuItem(
                                         text = { Text("شروع ضبط ویدئو + صدای شبکه و دوبله") },
@@ -742,6 +852,13 @@ private fun SafaTvMainApp() {
                                                 text = { Text(if (showSubtitles) "زیرنویس: روشن" else "زیرنویس: خاموش") },
                                                 onClick = {
                                                     showSubtitles = !showSubtitles
+                                                    safaMenuExpanded = false
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(if (autoReloadEnabled) "بارگذاری خودکار: روشن ✓" else "بارگذاری خودکار: خاموش") },
+                                                onClick = {
+                                                    setAutoReloadEnabled(!autoReloadEnabled)
                                                     safaMenuExpanded = false
                                                 }
                                             )
