@@ -1,4 +1,3 @@
-
 name: SAFA TV Android Build
 
 on:
@@ -8,146 +7,114 @@ on:
       - main
       - master
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build SAFA TV APK
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
-      # دریافت سورس پروژه
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # نصب Java 17
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      # نصب Gradle
       - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      # نصب Android SDK
       - name: Install Android SDK
         shell: bash
         run: |
-          set -e
-
+          set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-
           SDKMANAGER="$(find "$SDK_ROOT" -type f -name sdkmanager -print -quit)"
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager not found"
+          if [[ -z "$SDKMANAGER" ]]; then
+            echo "ERROR: sdkmanager not found under $SDK_ROOT"
+            find "$SDK_ROOT" -maxdepth 4 -type f -name sdkmanager -print || true
             exit 1
           fi
-
-          yes | "$SDKMANAGER" --licenses || true
-
-          "$SDKMANAGER" \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
           echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
           echo "$SDK_ROOT/build-tools/35.0.0" >> "$GITHUB_PATH"
 
-      # شناسایی پروژه Gradle
-      - name: Find Android Gradle Project
+      - name: Locate Android Gradle Project
         shell: bash
         run: |
-          set -e
-
+          set -euo pipefail
           PROJECT_FILE="$(find . -maxdepth 8 -type f \
             \( -name settings.gradle -o -name settings.gradle.kts \) \
-            -not -path '*/.gradle/*' \
-            -print -quit)"
-
-          if [ -z "$PROJECT_FILE" ]; then
-            PROJECT_FILE="$(find . -maxdepth 8 -type f \
-              \( -name build.gradle -o -name build.gradle.kts \) \
-              -not -path '*/.gradle/*' \
-              -print -quit)"
-          fi
-
-          if [ -z "$PROJECT_FILE" ]; then
-            echo "ERROR: No Gradle project files found."
-            find . -maxdepth 4 -type f | head -n 200
+            -not -path '*/.gradle/*' -print -quit)"
+          if [[ -z "$PROJECT_FILE" ]]; then
+            echo "ERROR: settings.gradle(.kts) not found."
+            find . -maxdepth 4 -type f | sort | head -n 200
             exit 1
           fi
-
           PROJECT_DIR="$(dirname "$PROJECT_FILE")"
-
           echo "Found Gradle project: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      # ساخت APK با استفاده از Gemini Proxy
       - name: Build Debug APK
         shell: bash
         env:
-          GEMINI_PROXY_URL: ${{ vars.GEMINI_PROXY_URL || 'https://safa-tv-gemini.reza1400sho1400.workers.dev/gemini-live' }}
-          GEMINI_PROXY_TOKEN: ${{ secrets.SAFA_PROXY_TOKEN }}
+          GEMINI_PROXY_URL: ${{ vars.GEMINI_PROXY_URL || '' }}
+          GEMINI_PROXY_TOKEN: ${{ secrets.SAFA_PROXY_TOKEN || '' }}
         run: |
-          set -e
-
+          set -uo pipefail
           cd "$PROJECT_DIR"
-
           LOG="$RUNNER_TEMP/safa-gradle-build.log"
+          GRADLE_ARGS=(--no-daemon --stacktrace --warning-mode all clean assembleDebug)
 
-          set +e
-
-          if [ -z "$GEMINI_PROXY_URL" ] || [ -z "$GEMINI_PROXY_TOKEN" ]; then
-            echo "ERROR: Set Actions variable GEMINI_PROXY_URL and secret SAFA_PROXY_TOKEN."
-            exit 1
+          # The Gemini relay is optional. The app supports direct Gemini access
+          # when these build-time values are not configured.
+          if [[ -n "$GEMINI_PROXY_URL" ]]; then
+            GRADLE_ARGS+=("-PGEMINI_PROXY_URL=$GEMINI_PROXY_URL")
+          fi
+          if [[ -n "$GEMINI_PROXY_TOKEN" ]]; then
+            GRADLE_ARGS+=("-PGEMINI_PROXY_TOKEN=$GEMINI_PROXY_TOKEN")
           fi
 
-          gradle --no-daemon clean assembleDebug --stacktrace \
-            -PGEMINI_PROXY_URL="$GEMINI_PROXY_URL" \
-            -PGEMINI_PROXY_TOKEN="$GEMINI_PROXY_TOKEN" \
-            2>&1 | tee "$LOG"
-
+          echo "Starting Gradle build (proxy configured: $([[ -n "$GEMINI_PROXY_URL" && -n "$GEMINI_PROXY_TOKEN" ]] && echo yes || echo no))"
+          gradle "${GRADLE_ARGS[@]}" 2>&1 | tee "$LOG"
           BUILD_STATUS=${PIPESTATUS[0]}
 
-          set -e
+          if [[ "$BUILD_STATUS" -ne 0 ]]; then
+            echo ""
+            echo "========== FULL GRADLE FAILURE CONTEXT (last 250 lines) =========="
+            tail -n 250 "$LOG" || true
+            echo "========== ERROR MARKERS =========="
+            grep -n -E '(^e: | error:|Unresolved reference|What went wrong|Caused by:|Could not |Execution failed|BUILD FAILED|FAILURE:)' "$LOG" | tail -n 120 || true
+            echo "===================================="
+            exit "$BUILD_STATUS"
+          fi
 
-          echo "========== BUILD ERRORS =========="
+          echo "Gradle build completed successfully."
 
-          grep -n -E \
-            "(^e: | error:|Unresolved reference|What went wrong|BUILD FAILED|FAILURE:)" \
-            "$LOG" | tail -n 100 || true
-
-          echo "=================================="
-
-          exit "$BUILD_STATUS"
-
-      # بررسی فایل APK
       - name: Verify APK
         shell: bash
         run: |
-          set -e
-
-          APK="$(find "$PROJECT_DIR" -type f \
-            -path '*/build/outputs/apk/debug/*.apk' \
-            -print -quit)"
-
-          if [ -z "$APK" ]; then
-            echo "ERROR: APK file not found"
+          set -euo pipefail
+          APK="$(find "$PROJECT_DIR" -type f -path '*/build/outputs/apk/debug/*.apk' -print -quit)"
+          if [[ -z "$APK" ]]; then
+            echo "ERROR: APK file not found after successful Gradle build."
+            find "$PROJECT_DIR" -type f -path '*/build/outputs/*' -print || true
             exit 1
           fi
-
           echo "APK created: $APK"
           ls -lh "$APK"
-
           echo "APK_PATH=$APK" >> "$GITHUB_ENV"
 
-      # آپلود APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
