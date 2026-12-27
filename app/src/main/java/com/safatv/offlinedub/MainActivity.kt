@@ -1337,7 +1337,8 @@ private fun MoviesPanel(
         }
     }
     LaunchedEffect(category, apiKey, selectedYear) { catalog = emptyList(); refreshCatalog() }
-    Column(Modifier.fillMaxSize().background(Color(0xFF062B38)).padding(10.dp)) {
+    // Film screen uses the full available height; keep only a narrow horizontal gutter.
+    Column(Modifier.fillMaxSize().background(Color(0xFF062B38)).padding(horizontal = 4.dp, vertical = 0.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
             OutlinedButton(onClick = onBack, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
                 Text("بازگشت", fontSize = 10.sp)
@@ -1373,7 +1374,7 @@ private fun MoviesPanel(
                 confirmButton = { TextButton(onClick = { showMovieSettings = false }) { Text("بستن") } })
         }
         androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
-        Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth().weight(1f).fillMaxHeight(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Column(Modifier.weight(20f).fillMaxHeight().verticalScroll(rememberScrollState())) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { showMovieSettings = true }, contentPadding = PaddingValues(horizontal = 3.dp, vertical = 0.dp)) {
@@ -1457,6 +1458,7 @@ private fun MoviesPanel(
                     }) { Text("پخش داخل برنامه", color = Gold) }
                 }
                 Text("آرشیو فیلم‌های خارجی · Internet Archive", color = Gold, fontWeight = FontWeight.Bold)
+                Text("اطلاعات و پوسترها: TMDB؛ پخش فقط از فایل‌های دارای مجوز.", color = Muted, fontSize = 8.sp)
                 Text(archiveStatus, color = Muted, fontSize = 11.sp)
                 archive.forEach { (name, id) ->
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1497,7 +1499,6 @@ private fun MoviesPanel(
             }
         }
         }
-        Text("اطلاعات و پوسترها با TMDB API؛ این محصول مورد تأیید TMDB نیست. برای پخش و دوبله، فایل یا لینک ویدیویی دارای مجوز لازم است.", color = Muted, fontSize = 9.sp)
     }
 }
 
