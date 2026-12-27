@@ -106,7 +106,7 @@ private fun archiveJson(url: String): JSONObject {
 }
 private fun archiveAllowed(license: String): Boolean {
     val l = license.lowercase(java.util.Locale.US).trim().trimEnd('/')
-    return l in listOf("https://creativecommons.org/licenses/by/4.0", "http://creativecommons.org/licenses/by/4.0") || l == "http://creativecommons.org/publicdomain/zero/1.0" || l == "https://creativecommons.org/publicdomain/zero/1.0" || l == "http://creativecommons.org/publicdomain/mark/1.0" || l == "https://creativecommons.org/publicdomain/mark/1.0"
+    return l == "http://creativecommons.org/publicdomain/zero/1.0" || l == "https://creativecommons.org/publicdomain/zero/1.0" || l == "http://creativecommons.org/publicdomain/mark/1.0" || l == "https://creativecommons.org/publicdomain/mark/1.0"
 }
 private fun archiveCatalog(category: String): List<Pair<String, String>> {
     val language = when (category) {
@@ -114,19 +114,14 @@ private fun archiveCatalog(category: String): List<Pair<String, String>> {
         else -> " AND NOT (language:per OR language:fas OR language:fa OR language:persian OR language:farsi)"
     }
     val collection = if (category == "سریال ایرانی") "(collection:television OR collection:tv)" else "collection:feature_films"
-    val q = java.net.URLEncoder.encode("mediatype:movies AND $collection AND (licenseurl:*publicdomain* OR licenseurl:*licenses/by/4.0*)$language", "UTF-8")
-    val docs = archiveJson("https://archive.org/advancedsearch.php?q=$q&fl[]=identifier&fl[]=title&fl[]=licenseurl&fl[]=creator&sort[]=year%20desc&rows=40&output=json").getJSONObject("response").getJSONArray("docs")
+    val q = java.net.URLEncoder.encode("mediatype:movies AND $collection AND (licenseurl:*publicdomain*)$language", "UTF-8")
+    val docs = archiveJson("https://archive.org/advancedsearch.php?q=$q&fl[]=identifier&fl[]=title&fl[]=licenseurl&sort[]=year%20desc&rows=40&output=json").getJSONObject("response").getJSONArray("docs")
     return (0 until docs.length()).mapNotNull { i ->
         val d = docs.optJSONObject(i) ?: return@mapNotNull null
         val id = d.optString("identifier")
         val license = d.optString("licenseurl")
         if (!id.matches(Regex("[A-Za-z0-9_.-]+")) || !archiveAllowed(license)) null
-        else {
-            val title = d.optString("title", id)
-            val creator = d.optString("creator").takeIf { it.isNotBlank() && it != "null" } ?: ""
-            if (license.contains("licenses/by/4.0") && creator.isBlank()) null
-            else (if (license.contains("licenses/by/4.0")) "$title · $creator · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/" else title) to id
-        }
+        else d.optString("title", id) to id
     }
 }
 private fun archiveVideo(id: String): String {
@@ -142,20 +137,6 @@ private fun archiveVideo(id: String): String {
     val name = names.firstOrNull() ?: throw IllegalStateException("فایل MP4 عمومی موجود نیست")
     val path = name.split('/').joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
     return "https://archive.org/download/$id/$path"
-}
-
-// Optional licensed catalog: HTTPS JSON supplied by the rights holder.
-private data class LicensedFilm(val title: String, val uri: String, val category: String, val year: Int, val poster: String)
-private fun licensedFeed(url: String): List<LicensedFilm> {
-    require(url.startsWith("https://")) { "آدرس HTTPS لازم است" }
-    val arr = archiveJson(url).getJSONArray("movies")
-    return (0 until arr.length()).mapNotNull { i ->
-        val o = arr.optJSONObject(i) ?: return@mapNotNull null
-        val title = o.optString("title").trim(); val stream = o.optString("streamUrl").trim()
-        val category = o.optString("category"); val poster = o.optString("poster")
-        if (title.isEmpty() || !stream.startsWith("https://") || category !in listOf("فیلم ایرانی", "فیلم خارجی", "سریال ایرانی") || o.optString("rights").isBlank()) null
-        else LicensedFilm(title, stream, category, o.optInt("year", 0), poster.takeIf { it.startsWith("https://") } ?: "")
-    }.sortedByDescending { it.year }
 }
 
 // Resolve only an exact title and release-year match with an explicit public license.
@@ -192,11 +173,11 @@ private fun fetchTmdbCatalog(apiKey: String, category: String): List<CatalogMovi
         }
         "فیلم ایرانی" -> {
             endpoint = "discover/movie"
-            params = "language=fa-IR&sort_by=primary_release_date.desc&primary_release_date.gte=$from&primary_release_date.lte=$now&include_adult=false&with_origin_country=IR"
+            params = "language=fa-IR&sort_by=primary_release_date.desc&primary_release_date.gte=$from&primary_release_date.lte=$now&include_adult=false&with_original_language=fa&with_origin_country=IR"
         }
         else -> {
             endpoint = "discover/tv"
-            params = "language=fa-IR&sort_by=first_air_date.desc&first_air_date.gte=$from&first_air_date.lte=$now&include_adult=false&with_origin_country=IR"
+            params = "language=fa-IR&sort_by=first_air_date.desc&first_air_date.gte=$from&first_air_date.lte=$now&include_adult=false&with_original_language=fa&with_origin_country=IR"
         }
     }
     val url = URL("https://api.themoviedb.org/3/$endpoint?$params&page=1&api_key=${java.net.URLEncoder.encode(apiKey, "UTF-8")}")
@@ -1275,22 +1256,6 @@ private fun MoviesPanel(
     var refreshing by remember { mutableStateOf(false) }
     var catalogMessage by remember { mutableStateOf("برای دریافت فهرست به‌روز، کلید TMDB را وارد و ذخیره کنید.") }
     val scope = rememberCoroutineScope()
-    var feedUrl by remember { mutableStateOf(prefs.getString("licensed_feed", "") ?: "") }
-    var feedItems by remember { mutableStateOf<List<LicensedFilm>>(emptyList()) }
-    var feedStatus by remember { mutableStateOf("برای منبع دارای مجوز، آدرس فهرست را در تنظیمات وارد کنید.") }
-    var feedBusy by remember { mutableStateOf(false) }
-    fun refreshFeed() {
-        if (!feedUrl.startsWith("https://")) { feedStatus = "آدرس HTTPS فهرست مجاز را وارد کنید."; return }
-        feedBusy = true
-        scope.launch {
-            try {
-                feedItems = withContext(Dispatchers.IO) { licensedFeed(feedUrl.trim()) }
-                feedStatus = "${feedItems.size} عنوان از منبع واردشده"
-            } catch (e: Exception) { feedStatus = "خطا در دریافت فهرست؛ آدرس و قالب JSON را بررسی کنید." }
-            finally { feedBusy = false }
-        }
-    }
-    LaunchedEffect(Unit) { if (feedUrl.isNotBlank()) refreshFeed() }
     var archive by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var archiveStatus by remember { mutableStateOf("در حال دریافت فیلم‌های آزاد…") }
     var archiveBusy by remember { mutableStateOf(false) }
@@ -1365,14 +1330,11 @@ private fun MoviesPanel(
     LaunchedEffect(category, apiKey) { catalog = emptyList(); refreshCatalog() }
     Column(Modifier.fillMaxSize().background(Color(0xFF062B38)).padding(10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("فیلم‌ها و سریال‌ها", color = Gold, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text("فیلم‌ها و سریال‌ها", color = Gold, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             OutlinedButton(onClick = onBack) { Text("بازگشت") }
         }
         var showMovieSettings by remember { mutableStateOf(false) }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { showMovieSettings = true }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.Settings, "تنظیمات فیلم", tint = Gold, modifier = Modifier.size(17.dp)) }
-            IconButton(onClick = { refreshCatalog() }, enabled = !refreshing, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.Refresh, "به‌روزرسانی فیلم‌ها", tint = Gold, modifier = Modifier.size(17.dp)) }
-        }
+        TextButton(onClick = { showMovieSettings = true }, modifier = Modifier.align(Alignment.End)) { Icon(Icons.Default.Settings, "تنظیمات فیلم", tint = Gold, modifier = Modifier.size(20.dp)) }
         if (showMovieSettings) {
             AlertDialog(onDismissRequest = { showMovieSettings = false },
                 title = { Text("تنظیمات صفحه فیلم") },
@@ -1409,31 +1371,19 @@ private fun MoviesPanel(
                 Text(if (onlineDub) geminiStatus else if (offlineDub) "دوبله آفلاین انتخاب شده است." else "برای دوبله، یکی از حالت‌های آفلاین یا آنلاین را روشن کنید.", color = Muted, fontSize = 11.sp)
         androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
         Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(Modifier.weight(0.20f).fillMaxHeight().verticalScroll(rememberScrollState())) {
+            Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
                 Row(Modifier.horizontalScroll(rememberScrollState())) { listOf("فیلم ایرانی", "فیلم خارجی", "سریال ایرانی").forEach { type ->
-                    FilterChip(selected = category == type, onClick = { category = type; onCategoryChange(type) }, label = { Text(type, fontSize = 8.sp) })
+                    FilterChip(selected = category == type, onClick = { category = type; onCategoryChange(type) }, label = { Text(type, fontSize = 9.sp) })
                 } }
-                if (feedUrl.isNotBlank()) {
-                    Text("منبع پخش مجاز", color = Gold, fontWeight = FontWeight.Bold)
-                    TextButton(enabled = !feedBusy, onClick = { refreshFeed() }) { Text("بروزرسانی منبع") }
-                    Text(feedStatus, color = Muted, fontSize = 10.sp)
-                    feedItems.filter { it.category == category && (search.isBlank() || it.title.contains(search, true)) }.forEach { film ->
-                        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                            if (film.poster.isNotBlank()) AsyncImage(model = film.poster, contentDescription = film.title, modifier = Modifier.fillMaxWidth().height(90.dp), contentScale = ContentScale.Crop)
-                            Text("${film.title} · ${film.year}", color = Pale, fontSize = 11.sp)
-                            TextButton(onClick = { onPlayMovie(MovieItem(film.title, film.uri, film.category)) }) { Text("پخش", color = Gold) }
-                        }
-                    }
-                }
                 Text("عنوان‌های به‌روز · $category", color = Gold, fontWeight = FontWeight.Bold)
                 if (catalogFiltered.isEmpty()) Text("فهرست آنلاین هنوز دریافت نشده است. کلید را ذخیره و بروزرسانی را بزنید.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
                 catalogFiltered.forEach { item ->
-                    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF0B5363)).padding(4.dp)) {
-                        AsyncImage(model = item.posterPath?.let { "https://image.tmdb.org/t/p/w185$it" }, contentDescription = item.title, modifier = Modifier.fillMaxWidth().height(90.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Crop)
-                        Column(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF0B5363)).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        AsyncImage(model = item.posterPath?.let { "https://image.tmdb.org/t/p/w185$it" }, contentDescription = item.title, modifier = Modifier.width(54.dp).height(78.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Crop)
+                        Column(Modifier.weight(1f).padding(horizontal = 7.dp)) {
                             Text(item.title, color = Pale, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(item.releaseDate, color = Gold, fontSize = 10.sp)
-                            
+                            Text(item.overview.ifBlank { "توضیحی ثبت نشده است." }, color = Muted, fontSize = 10.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                             TextButton(enabled = !archiveBusy, onClick = {
                                 archiveBusy = true
                                 archiveStatus = "در حال یافتن نسخه مجاز…"
@@ -1500,7 +1450,7 @@ private fun MoviesPanel(
                     }
                 }
             }
-            Column(Modifier.weight(0.80f).fillMaxHeight()) {
+            Column(Modifier.weight(2.2f).fillMaxHeight()) {
                 Text("پخش‌کننده SAFA TV", color = Gold, fontWeight = FontWeight.Bold)
                 Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(14.dp)).background(Color.Black)) {
                     PlayerSurface(player, Modifier.fillMaxSize())
