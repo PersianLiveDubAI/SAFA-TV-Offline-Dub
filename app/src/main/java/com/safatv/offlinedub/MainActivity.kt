@@ -109,13 +109,11 @@ private fun archiveAllowed(license: String): Boolean {
     return l == "http://creativecommons.org/publicdomain/zero/1.0" || l == "https://creativecommons.org/publicdomain/zero/1.0" || l == "http://creativecommons.org/publicdomain/mark/1.0" || l == "https://creativecommons.org/publicdomain/mark/1.0"
 }
 private fun archiveCatalog(category: String): List<Pair<String, String>> {
-    val language = when (category) {
-        "فیلم ایرانی", "سریال ایرانی" -> " AND (language:per OR language:fas OR language:fa OR language:persian OR language:farsi)"
-        else -> " AND NOT (language:per OR language:fas OR language:fa OR language:persian OR language:farsi)"
-    }
-    val collection = if (category == "سریال ایرانی") "(collection:television OR collection:tv)" else "collection:feature_films"
-    val q = java.net.URLEncoder.encode("mediatype:movies AND $collection AND (licenseurl:*publicdomain*)$language", "UTF-8")
-    val docs = archiveJson("https://archive.org/advancedsearch.php?q=$q&fl[]=identifier&fl[]=title&fl[]=licenseurl&sort[]=year%20desc&rows=40&output=json").getJSONObject("response").getJSONArray("docs")
+    // Only list entries explicitly tagged Public Domain Mark or CC0; years are
+    // metadata filters, not proof of copyright status.
+    val query = "mediatype:movies AND collection:feature_films AND year:[1995 TO 2026] AND (licenseurl:*publicdomain* OR licenseurl:*zero/1.0*)"
+    val q = java.net.URLEncoder.encode(query, "UTF-8")
+    val docs = archiveJson("https://archive.org/advancedsearch.php?q=$q&fl[]=identifier&fl[]=title&fl[]=licenseurl&fl[]=year&sort[]=year%20desc&rows=3000&output=json").getJSONObject("response").getJSONArray("docs")
     return (0 until docs.length()).mapNotNull { i ->
         val d = docs.optJSONObject(i) ?: return@mapNotNull null
         val id = d.optString("identifier")
@@ -162,8 +160,7 @@ private fun fetchTmdbCatalog(apiKey: String, category: String): List<CatalogMovi
     val dateFormat = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
     val nowCalendar = java.util.Calendar.getInstance()
     val now = dateFormat.format(nowCalendar.time)
-    nowCalendar.add(java.util.Calendar.DAY_OF_YEAR, -540)
-    val from = dateFormat.format(nowCalendar.time)
+    val from = "1995-01-01"
     val endpoint: String
     val params: String
     when (category) {
@@ -918,14 +915,6 @@ private fun SafaTvMainApp() {
                                     textStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                     colors = fieldColors()
                                 )
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("کشورها", color = Gold, fontSize = 11.sp)
-                                    Spacer(Modifier.weight(1f))
-                                    IconButton(onClick = { if (country.isNotEmpty()) countryRequest++ }, enabled = country.isNotEmpty() && !countryLoading, modifier = Modifier.size(28.dp)) {
-                                        if (countryLoading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                                        else Icon(Icons.Default.Refresh, "بروزرسانی شبکه کشور", tint = Gold, modifier = Modifier.size(16.dp))
-                                    }
-                                }
                                 androidx.compose.foundation.lazy.LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                                     items(countryCodes.size) { index ->
                                         val code = countryCodes[index]
@@ -934,9 +923,14 @@ private fun SafaTvMainApp() {
                                         }
                                     }
                                 }
-                                if (country.isNotEmpty()) Text(java.util.Locale("", country).getDisplayCountry(java.util.Locale("fa")), color = Pale, fontSize = 10.sp)
-                                Text("فهرست شبکه‌ها", color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp))
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    if (country.isNotEmpty()) Text(java.util.Locale("", country).getDisplayCountry(java.util.Locale("fa")), color = Pale, fontSize = 10.sp)
+                                    Spacer(Modifier.weight(1f))
+                                    IconButton(onClick = { if (country.isNotEmpty()) countryRequest++ }, enabled = country.isNotEmpty() && !countryLoading, modifier = Modifier.size(24.dp)) {
+                                        if (countryLoading) CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp)
+                                        else Icon(Icons.Default.Refresh, "بروزرسانی شبکه کشور", tint = Gold, modifier = Modifier.size(15.dp))
+                                    }
+                                }
                                 LazyColumn(Modifier.weight(1f), verticalArrangement=Arrangement.spacedBy(3.dp)) {
                                     val filtered=channels.withIndex().filter { it.value.name.contains(search, true) && (selectedCategory == "همه" || it.value.category == selectedCategory) }
                                     itemsIndexed(filtered) { _, entry ->
@@ -1259,7 +1253,7 @@ private fun MoviesPanel(
     var archive by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var archiveStatus by remember { mutableStateOf("در حال دریافت فیلم‌های آزاد…") }
     var archiveBusy by remember { mutableStateOf(false) }
-    var category by remember { mutableStateOf(initialCategory) }
+    var category by remember { mutableStateOf("فیلم خارجی") }
     fun loadArchive() {
         archiveBusy = true
         archiveStatus = "در حال دریافت…"
@@ -1321,7 +1315,7 @@ private fun MoviesPanel(
             try {
                 val result = withContext(Dispatchers.IO) { fetchTmdbCatalog(apiKey.trim(), category) }
                 catalog = result
-                catalogMessage = if (result.isEmpty()) "برای این دسته در بازه اخیر عنوانی پیدا نشد؛ دوباره بروزرسانی کنید." else "${result.size} عنوان از TMDB دریافت شد. برای پخش، منبع ویدیویی مجاز لازم است."
+                catalogMessage = if (result.isEmpty()) "برای این بازه عنوانی پیدا نشد؛ دوباره بروزرسانی کنید." else "${result.size} عنوان از TMDB دریافت شد؛ TMDB فقط اطلاعات و پوستر می‌دهد و لینک پخش باید مجاز باشد."
             } catch (e: Exception) {
                 catalogMessage = "خطا در دریافت فهرست: ${e.localizedMessage ?: "اتصال یا کلید API را بررسی کنید."}"
             } finally { refreshing = false }
@@ -1334,7 +1328,6 @@ private fun MoviesPanel(
             OutlinedButton(onClick = onBack) { Text("بازگشت") }
         }
         var showMovieSettings by remember { mutableStateOf(false) }
-        TextButton(onClick = { showMovieSettings = true }, modifier = Modifier.align(Alignment.End)) { Icon(Icons.Default.Settings, "تنظیمات فیلم", tint = Gold, modifier = Modifier.size(20.dp)) }
         if (showMovieSettings) {
             AlertDialog(onDismissRequest = { showMovieSettings = false },
                 title = { Text("تنظیمات صفحه فیلم") },
@@ -1363,19 +1356,9 @@ private fun MoviesPanel(
                 },
                 confirmButton = { TextButton(onClick = { showMovieSettings = false }) { Text("بستن") } })
         }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) { Switch(checked = offlineDub, onCheckedChange = onOfflineDub); Text("دوبله آفلاین", color = Pale, fontSize = 12.sp) }
-                    Row(verticalAlignment = Alignment.CenterVertically) { Switch(checked = onlineDub, onCheckedChange = onOnlineDub); Text("دوبله آنلاین", color = Pale, fontSize = 12.sp) }
-                    TextButton(onClick = onToggleSubtitles) { Text(if (showSubtitles) "خاموش‌کردن زیرنویس" else "نمایش زیرنویس") }
-                }
-                Text(if (onlineDub) geminiStatus else if (offlineDub) "دوبله آفلاین انتخاب شده است." else "برای دوبله، یکی از حالت‌های آفلاین یا آنلاین را روشن کنید.", color = Muted, fontSize = 11.sp)
         androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
         Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
-                Row(Modifier.horizontalScroll(rememberScrollState())) { listOf("فیلم ایرانی", "فیلم خارجی", "سریال ایرانی").forEach { type ->
-                    FilterChip(selected = category == type, onClick = { category = type; onCategoryChange(type) }, label = { Text(type, fontSize = 9.sp) })
-                } }
-                Text("عنوان‌های به‌روز · $category", color = Gold, fontWeight = FontWeight.Bold)
                 if (catalogFiltered.isEmpty()) Text("فهرست آنلاین هنوز دریافت نشده است. کلید را ذخیره و بروزرسانی را بزنید.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
                 catalogFiltered.forEach { item ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF0B5363)).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1418,9 +1401,8 @@ private fun MoviesPanel(
                         onPlayMovie(MovieItem("Sprite Fright", "https://upload.wikimedia.org/wikipedia/commons/7/76/Sprite_Fright_-_Blender_Open_Movie-full_movie.webm", category))
                     }) { Text("پخش داخل برنامه", color = Gold) }
                 }
-                Text("منبع پخش · $category · Internet Archive", color = Gold, fontWeight = FontWeight.Bold)
+                Text("آرشیو فیلم‌های خارجی · Internet Archive", color = Gold, fontWeight = FontWeight.Bold)
                 Text(archiveStatus, color = Muted, fontSize = 11.sp)
-                TextButton(onClick = { loadArchive() }, enabled = !archiveBusy) { Text("بروزرسانی منبع") }
                 archive.forEach { (name, id) ->
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(name, color = Pale, modifier = Modifier.weight(1f), maxLines = 2)
@@ -1450,10 +1432,37 @@ private fun MoviesPanel(
                     }
                 }
             }
-            Column(Modifier.weight(2.2f).fillMaxHeight()) {
-                Text("پخش‌کننده SAFA TV", color = Gold, fontWeight = FontWeight.Bold)
+            Column(Modifier.weight(4f).fillMaxHeight()) {
                 Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(14.dp)).background(Color.Black)) {
                     PlayerSurface(player, Modifier.fillMaxSize())
+                    Column(Modifier.align(Alignment.TopStart).padding(7.dp)
+                        .clip(RoundedCornerShape(10.dp)).background(Color(0xCC062B38)).padding(horizontal = 7.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            TextButton(onClick = { showMovieSettings = true }, contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)) {
+                                Icon(Icons.Default.Settings, "تنظیمات صفحه فیلم", tint = Gold, modifier = Modifier.size(16.dp))
+                                Text("تنظیمات", color = Gold, fontSize = 10.sp)
+                            }
+                            TextButton(onClick = { loadArchive() }, enabled = !archiveBusy, contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)) {
+                                Icon(Icons.Default.Refresh, "بروزرسانی منبع", tint = Gold, modifier = Modifier.size(16.dp))
+                                Text("بروزرسانی", color = Gold, fontSize = 10.sp)
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Switch(checked = offlineDub, onCheckedChange = onOfflineDub, modifier = Modifier.height(25.dp))
+                                Text("آفلاین", color = Pale, fontSize = 9.sp)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Switch(checked = onlineDub, onCheckedChange = onOnlineDub, modifier = Modifier.height(25.dp))
+                                Text("آنلاین", color = Pale, fontSize = 9.sp)
+                            }
+                            TextButton(onClick = onToggleSubtitles, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                                Text(if (showSubtitles) "زیرنویس خاموش" else "زیرنویس روشن", color = Gold, fontSize = 9.sp)
+                            }
+                        }
+                        Text(if (onlineDub) geminiStatus else if (offlineDub) "دوبله آفلاین فعال" else "دوبله خاموش", color = Muted, fontSize = 9.sp, maxLines = 1)
+                    }
                     if (showSubtitles && caption.isNotBlank()) Text(caption, color = Color.White, textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(8.dp).background(Color(0xCC160A2B)).padding(6.dp))
                 }
 
