@@ -87,6 +87,66 @@ private val Crystal = Color(0xFF5BE4E8)
 private val DeepViolet = Color(0xFF063744)
 
 private data class SavedPlaylist(val name: String, val address: String)
+private data class MovieItem(val title: String, val uri: String, val category: String)
+private data class CatalogMovie(val id: Int, val title: String, val overview: String, val posterPath: String?, val releaseDate: String)
+
+private fun fetchTmdbCatalog(apiKey: String, category: String): List<CatalogMovie> {
+    val dateFormat = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+    val nowCalendar = java.util.Calendar.getInstance()
+    val now = dateFormat.format(nowCalendar.time)
+    nowCalendar.add(java.util.Calendar.DAY_OF_YEAR, -540)
+    val from = dateFormat.format(nowCalendar.time)
+    val endpoint: String
+    val params: String
+    when (category) {
+        "فیلم خارجی" -> {
+            endpoint = "discover/movie"
+            params = "language=fa-IR&sort_by=primary_release_date.desc&primary_release_date.gte=$from&primary_release_date.lte=$now&include_adult=false&without_original_language=fa"
+        }
+        "فیلم ایرانی" -> {
+            endpoint = "discover/movie"
+            params = "language=fa-IR&sort_by=primary_release_date.desc&primary_release_date.gte=$from&primary_release_date.lte=$now&include_adult=false&with_original_language=fa&with_origin_country=IR"
+        }
+        else -> {
+            endpoint = "discover/tv"
+            params = "language=fa-IR&sort_by=first_air_date.desc&first_air_date.gte=$from&first_air_date.lte=$now&include_adult=false&with_original_language=fa&with_origin_country=IR"
+        }
+    }
+    val url = URL("https://api.themoviedb.org/3/$endpoint?$params&page=1&api_key=${java.net.URLEncoder.encode(apiKey, "UTF-8")}")
+    val connection = (url.openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"; connectTimeout = 15000; readTimeout = 20000
+        setRequestProperty("Accept", "application/json")
+    }
+    try {
+        val code = connection.responseCode
+        val body = (if (code in 200..299) connection.inputStream else connection.errorStream).bufferedReader().use { it.readText() }
+        if (code !in 200..299) throw IllegalStateException("TMDB HTTP $code: ${JSONObject(body).optString("status_message", "خطا در دریافت فهرست")}")
+        val results = JSONObject(body).optJSONArray("results") ?: JSONArray()
+        return (0 until results.length()).mapNotNull { i ->
+            val item = results.optJSONObject(i) ?: return@mapNotNull null
+            val name = item.optString(if (endpoint.endsWith("tv")) "name" else "title").ifBlank { item.optString("original_title") }
+            if (name.isBlank()) null else CatalogMovie(item.optInt("id"), name, item.optString("overview"), item.optString("poster_path").takeIf { it.isNotBlank() && it != "null" }, item.optString(if (endpoint.endsWith("tv")) "first_air_date" else "release_date"))
+        }
+    } finally { connection.disconnect() }
+}
+
+private fun readSavedMovies(context: android.content.Context): List<MovieItem> {
+    val raw = context.getSharedPreferences("safa_movies", android.content.Context.MODE_PRIVATE).getString("items", null) ?: return emptyList()
+    return runCatching {
+        val array = JSONArray(raw)
+        (0 until array.length()).mapNotNull { i ->
+            val o = array.optJSONObject(i) ?: return@mapNotNull null
+            val uri = o.optString("uri")
+            if (uri.isBlank()) null else MovieItem(o.optString("title", "فیلم"), uri, o.optString("category", "فیلم خارجی"))
+        }
+    }.getOrDefault(emptyList())
+}
+
+private fun writeSavedMovies(context: android.content.Context, items: List<MovieItem>) {
+    val array = JSONArray()
+    items.forEach { item -> array.put(JSONObject().put("title", item.title).put("uri", item.uri).put("category", item.category)) }
+    context.getSharedPreferences("safa_movies", android.content.Context.MODE_PRIVATE).edit().putString("items", array.toString()).apply()
+}
 
 data class TvChannel(val name: String, val streamUrl: String, val logoUrl: String? = null, val source: String = "", val category: String = "همه")
 
@@ -475,6 +535,9 @@ private fun SafaTvMainApp() {
     }
 
     var tab by remember { mutableStateOf(false) }
+    var moviesTab by remember { mutableStateOf(false) }
+    var movies by remember { mutableStateOf(readSavedMovies(context)) }
+    var selectedMovieCategory by remember { mutableStateOf("فیلم خارجی") }
     var full by remember { mutableStateOf(false) }
     var offlineDub by remember { mutableStateOf(false) }
     var volume by remember { mutableFloatStateOf(1f) }
@@ -511,7 +574,7 @@ private fun SafaTvMainApp() {
         ) else android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
     }
     BackHandler(enabled = full) { full = false }
-    BackHandler(enabled = tab) { tab = false }
+    BackHandler(enabled = tab || moviesTab) { if (tab) tab = false else moviesTab = false }
 
     fun addChannels(items: List<TvChannel>, source: String) {
         // The channel pane represents one active playlist at a time. Saved playlist
@@ -571,6 +634,16 @@ private fun SafaTvMainApp() {
             }
         }
     }
+    val moviePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            val title = DocumentFile.fromSingleUri(context, uri)?.name?.substringBeforeLast('.')?.ifBlank { "فیلم جدید" } ?: "فیلم جدید"
+            val item = MovieItem(title, uri.toString(), selectedMovieCategory)
+            movies = movies.filterNot { it.uri == item.uri } + item
+            writeSavedMovies(context, movies)
+            moviesTab = true
+        }
+    }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
@@ -615,7 +688,7 @@ private fun SafaTvMainApp() {
         Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF041F2A), Color(0xFF07596A), Color(0xFF062B38))))
             .padding(if (full) 0.dp else 4.dp)) {
             Column(Modifier.fillMaxSize()) {
-                if (!tab) {
+                if (!tab && !moviesTab) {
                     if (full) {
                         Box(Modifier.fillMaxSize().background(Color.Black)) {
                             PlayerSurface(player, Modifier.fillMaxSize())
@@ -729,6 +802,11 @@ private fun SafaTvMainApp() {
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
                                             Icon(Icons.Default.Menu, null, modifier = Modifier.size(16.dp))
                                             Text("ابزارها", fontSize = 11.sp)
+                                        }
+                                        FilledTonalButton(onClick = { moviesTab = true },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                                            Icon(Icons.Default.Movie, null, modifier = Modifier.size(16.dp))
+                                            Text("فیلم‌ها", fontSize = 11.sp)
                                         }
                                     }
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -951,6 +1029,30 @@ private fun SafaTvMainApp() {
                         }
                         }
                     }
+                } else if (moviesTab) {
+                    MoviesPanel(
+                        player = player, movies = movies,
+                        onBack = { moviesTab = false },
+                        initialCategory = selectedMovieCategory,
+                        onCategoryChange = { selectedMovieCategory = it },
+                        onPickMovie = { moviePicker.launch(arrayOf("video/*")) },
+                        onAddMovie = { title, uri, category ->
+                            val item = MovieItem(title.trim().ifBlank { "فیلم جدید" }, uri.trim(), category)
+                            movies = movies.filterNot { it.uri == item.uri } + item
+                            writeSavedMovies(context, movies)
+                        },
+                        onDeleteMovie = { item -> movies = movies.filterNot { it.uri == item.uri }; writeSavedMovies(context, movies) },
+                        onPlayMovie = { item ->
+                            selected = -1
+                            playbackRequested = false
+                            runCatching { player.setMediaItem(MediaItem.fromUri(item.uri)); player.prepare(); player.playWhenReady = true }
+                                .onFailure { status = "پخش این فایل یا لینک ممکن نیست: ${it.localizedMessage ?: "خطا"}" }
+                        },
+                        offlineDub = offlineDub, onOfflineDub = { offlineDub = it; if (it) geminiEnabled = false },
+                        onlineDub = geminiEnabled, onOnlineDub = { geminiEnabled = it; if (it) offlineDub = false },
+                        geminiStatus = geminiStatus, caption = geminiCaption, showSubtitles = showSubtitles,
+                        onToggleSubtitles = { showSubtitles = !showSubtitles }
+                    )
                 }
             }
         }
@@ -1032,6 +1134,129 @@ private fun VideoQualityControl(
         this.player=player; useController=true; setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
         resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
     } }, update={it.player=player})
+}
+
+@Composable
+private fun MoviesPanel(
+    player: ExoPlayer,
+    movies: List<MovieItem>,
+    initialCategory: String,
+    onCategoryChange: (String) -> Unit,
+    onBack: () -> Unit,
+    onPickMovie: () -> Unit,
+    onAddMovie: (String, String, String) -> Unit,
+    onDeleteMovie: (MovieItem) -> Unit,
+    onPlayMovie: (MovieItem) -> Unit,
+    offlineDub: Boolean,
+    onOfflineDub: (Boolean) -> Unit,
+    onlineDub: Boolean,
+    onOnlineDub: (Boolean) -> Unit,
+    geminiStatus: String,
+    caption: String,
+    showSubtitles: Boolean,
+    onToggleSubtitles: () -> Unit
+) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("safa_movies", android.content.Context.MODE_PRIVATE) }
+    var apiKey by remember { mutableStateOf(prefs.getString("tmdb_api_key", "") ?: "") }
+    var catalog by remember { mutableStateOf<List<CatalogMovie>>(emptyList()) }
+    var refreshing by remember { mutableStateOf(false) }
+    var catalogMessage by remember { mutableStateOf("برای دریافت فهرست به‌روز، کلید TMDB را وارد و ذخیره کنید.") }
+    val scope = rememberCoroutineScope()
+    var title by remember { mutableStateOf("") }
+    var streamUrl by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf(initialCategory) }
+    var search by remember { mutableStateOf("") }
+    var showAdd by remember { mutableStateOf(false) }
+    val filtered = movies.filter { (search.isBlank() || it.title.contains(search, true)) && it.category == category }
+    val catalogFiltered = catalog.filter { search.isBlank() || it.title.contains(search, true) }
+    fun refreshCatalog() {
+        if (apiKey.isBlank()) { catalogMessage = "ابتدا کلید TMDB را وارد و ذخیره کنید."; return }
+        refreshing = true
+        catalogMessage = "در حال دریافت فهرست به‌روز..."
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { fetchTmdbCatalog(apiKey.trim(), category) }
+                catalog = result
+                catalogMessage = if (result.isEmpty()) "برای این دسته در بازه اخیر عنوانی پیدا نشد؛ دوباره بروزرسانی کنید." else "${result.size} عنوان از TMDB دریافت شد. برای پخش، منبع ویدیویی مجاز لازم است."
+            } catch (e: Exception) {
+                catalogMessage = "خطا در دریافت فهرست: ${e.localizedMessage ?: "اتصال یا کلید API را بررسی کنید."}"
+            } finally { refreshing = false }
+        }
+    }
+    LaunchedEffect(category) { catalog = emptyList(); catalogMessage = "برای دیدن عنوان‌های به‌روز، دکمه بروزرسانی را بزنید." }
+    Column(Modifier.fillMaxSize().background(Color(0xFF062B38)).padding(10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("فیلم‌ها و سریال‌ها", color = Gold, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            OutlinedButton(onClick = onBack) { Text("بازگشت") }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            listOf("فیلم خارجی", "فیلم ایرانی", "سریال ایرانی").forEach { type ->
+                FilterChip(selected = category == type, onClick = { category = type; onCategoryChange(type) }, label = { Text(type) })
+            }
+            Spacer(Modifier.weight(1f))
+            Button(onClick = { refreshCatalog() }, enabled = !refreshing) { if (refreshing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Icon(Icons.Default.Refresh, null); Spacer(Modifier.width(4.dp)); Text("بروزرسانی") }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, modifier = Modifier.weight(1.2f), singleLine = true, label = { Text("کلید TMDB API v3") })
+            Button(onClick = { prefs.edit().putString("tmdb_api_key", apiKey.trim()).apply(); catalogMessage = "کلید ذخیره شد؛ برای دریافت فهرست بروزرسانی را بزنید." }, enabled = apiKey.isNotBlank()) { Text("ذخیره کلید") }
+            OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.weight(1f), singleLine = true, label = { Text("جست‌وجو") })
+        }
+        Text(catalogMessage, color = Muted, fontSize = 11.sp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = onPickMovie) { Text("افزودن فایل فیلم") }
+            OutlinedButton(onClick = { showAdd = !showAdd }) { Text("افزودن لینک پخش مجاز") }
+        }
+        if (showAdd) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(value = title, onValueChange = { title = it }, modifier = Modifier.weight(0.8f), singleLine = true, label = { Text("نام فیلم") })
+                OutlinedTextField(value = streamUrl, onValueChange = { streamUrl = it }, modifier = Modifier.weight(1.7f), singleLine = true, label = { Text("لینک مستقیم MP4 / M3U8") })
+                Button(onClick = { if ((streamUrl.startsWith("https://") || streamUrl.startsWith("http://")) && title.isNotBlank()) { onAddMovie(title.trim(), streamUrl.trim(), category); title = ""; streamUrl = ""; showAdd = false } }) { Text("ذخیره") }
+            }
+        }
+        Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                Text("پخش‌کننده SAFA TV", color = Gold, fontWeight = FontWeight.Bold)
+                Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(14.dp)).background(Color.Black)) {
+                    PlayerSurface(player, Modifier.fillMaxSize())
+                    if (showSubtitles && caption.isNotBlank()) Text(caption, color = Color.White, textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(8.dp).background(Color(0xCC160A2B)).padding(6.dp))
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) { Switch(checked = offlineDub, onCheckedChange = onOfflineDub); Text("دوبله آفلاین", color = Pale, fontSize = 12.sp) }
+                    Row(verticalAlignment = Alignment.CenterVertically) { Switch(checked = onlineDub, onCheckedChange = onOnlineDub); Text("دوبله آنلاین", color = Pale, fontSize = 12.sp) }
+                    TextButton(onClick = onToggleSubtitles) { Text(if (showSubtitles) "خاموش‌کردن زیرنویس" else "نمایش زیرنویس") }
+                }
+                Text(if (onlineDub) geminiStatus else if (offlineDub) "دوبله آفلاین انتخاب شده است." else "برای دوبله، یکی از حالت‌های آفلاین یا آنلاین را روشن کنید.", color = Muted, fontSize = 11.sp)
+            }
+            Column(Modifier.weight(1.05f).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                Text("عنوان‌های به‌روز · $category", color = Gold, fontWeight = FontWeight.Bold)
+                if (catalogFiltered.isEmpty()) Text("فهرست آنلاین هنوز دریافت نشده است. کلید را ذخیره و بروزرسانی را بزنید.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
+                catalogFiltered.forEach { item ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF0B5363)).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        AsyncImage(model = item.posterPath?.let { "https://image.tmdb.org/t/p/w185$it" }, contentDescription = item.title, modifier = Modifier.width(54.dp).height(78.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Crop)
+                        Column(Modifier.weight(1f).padding(horizontal = 7.dp)) {
+                            Text(item.title, color = Pale, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(item.releaseDate, color = Gold, fontSize = 10.sp)
+                            Text(item.overview.ifBlank { "توضیحی ثبت نشده است." }, color = Muted, fontSize = 10.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            Text("اطلاعات از TMDB؛ برای پخش باید لینک ویدیویی مجاز اضافه شود.", color = Muted, fontSize = 9.sp)
+                            TextButton(onClick = { title = item.title; showAdd = true }) { Text("افزودن لینک پخش", color = Gold, fontSize = 10.sp) }
+                        }
+                    }
+                }
+                Divider(color = Crystal.copy(alpha = .4f), modifier = Modifier.padding(vertical = 8.dp))
+                Text("فیلم‌ها و لینک‌های اضافه‌شده توسط شما", color = Gold, fontWeight = FontWeight.Bold)
+                if (filtered.isEmpty()) Text("هنوز فایل یا لینک پخشی به این بخش اضافه نشده است.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
+                filtered.forEach { item ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFF0B5363)).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(item.title, color = Pale, modifier = Modifier.weight(1f), maxLines = 2)
+                        TextButton(onClick = { onPlayMovie(item) }) { Text("پخش", color = Gold) }
+                        IconButton(onClick = { onDeleteMovie(item) }) { Icon(Icons.Default.Delete, "حذف", tint = Color(0xFFFF8A8A)) }
+                    }
+                }
+            }
+        }
+        Text("اطلاعات و پوسترها با TMDB API؛ این محصول مورد تأیید TMDB نیست. برای پخش و دوبله، فایل یا لینک ویدیویی دارای مجوز لازم است.", color = Muted, fontSize = 9.sp)
+    }
 }
 
 @Composable private fun ToolsPanel(
