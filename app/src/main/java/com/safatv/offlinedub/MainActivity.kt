@@ -90,6 +90,47 @@ private data class SavedPlaylist(val name: String, val address: String)
 private data class MovieItem(val title: String, val uri: String, val category: String)
 private data class CatalogMovie(val id: Int, val title: String, val overview: String, val posterPath: String?, val releaseDate: String)
 
+// Internet Archive: only items explicitly marked public domain or CC0.
+private fun archiveJson(url: String): JSONObject {
+    val c = (URL(url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 12000; readTimeout = 18000
+        setRequestProperty("Accept", "application/json")
+    }
+    try {
+        if (c.responseCode !in 200..299) throw IllegalStateException("Archive HTTP ${c.responseCode}")
+        return c.inputStream.bufferedReader().use { JSONObject(it.readText()) }
+    } finally { c.disconnect() }
+}
+private fun archiveAllowed(license: String): Boolean {
+    val l = license.lowercase(java.util.Locale.US).trim().trimEnd('/')
+    return l == "http://creativecommons.org/publicdomain/zero/1.0" || l == "https://creativecommons.org/publicdomain/zero/1.0" || l == "http://creativecommons.org/publicdomain/mark/1.0" || l == "https://creativecommons.org/publicdomain/mark/1.0"
+}
+private fun archiveCatalog(): List<Pair<String, String>> {
+    val q = java.net.URLEncoder.encode("mediatype:movies AND collection:feature_films AND (licenseurl:*publicdomain*)", "UTF-8")
+    val docs = archiveJson("https://archive.org/advancedsearch.php?q=$q&fl[]=identifier&fl[]=title&fl[]=licenseurl&rows=40&output=json").getJSONObject("response").getJSONArray("docs")
+    return (0 until docs.length()).mapNotNull { i ->
+        val d = docs.optJSONObject(i) ?: return@mapNotNull null
+        val id = d.optString("identifier")
+        val license = d.optString("licenseurl")
+        if (!id.matches(Regex("[A-Za-z0-9_.-]+")) || !archiveAllowed(license)) null
+        else d.optString("title", id) to id
+    }
+}
+private fun archiveVideo(id: String): String {
+    val data = archiveJson("https://archive.org/metadata/$id")
+    val meta = data.getJSONObject("metadata")
+    require(archiveAllowed(meta.optString("licenseurl"))) { "مجوز عمومی تأیید نشد" }
+    val files = data.getJSONArray("files")
+    val names = (0 until files.length()).mapNotNull { i ->
+        val f = files.optJSONObject(i) ?: return@mapNotNull null
+        val name = f.optString("name")
+        if (name.endsWith(".mp4", true) && f.optString("private") != "true") name else null
+    }
+    val name = names.firstOrNull() ?: throw IllegalStateException("فایل MP4 عمومی موجود نیست")
+    val path = name.split('/').joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+    return "https://archive.org/download/$id/$path"
+}
+
 private fun fetchTmdbCatalog(apiKey: String, category: String): List<CatalogMovie> {
     val dateFormat = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
     val nowCalendar = java.util.Calendar.getInstance()
@@ -1163,6 +1204,21 @@ private fun MoviesPanel(
     var refreshing by remember { mutableStateOf(false) }
     var catalogMessage by remember { mutableStateOf("برای دریافت فهرست به‌روز، کلید TMDB را وارد و ذخیره کنید.") }
     val scope = rememberCoroutineScope()
+    var archive by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var archiveStatus by remember { mutableStateOf("در حال دریافت فیلم‌های آزاد…") }
+    var archiveBusy by remember { mutableStateOf(false) }
+    fun loadArchive() {
+        archiveBusy = true
+        archiveStatus = "در حال دریافت…"
+        scope.launch {
+            try {
+                archive = withContext(Dispatchers.IO) { archiveCatalog() }
+                archiveStatus = if (archive.isEmpty()) "فیلم با مجوز مشخص پیدا نشد." else "${archive.size} عنوان با مجوز عمومی"
+            } catch (e: Exception) { archiveStatus = "خطای اتصال به Internet Archive؛ دوباره تلاش کنید." }
+            finally { archiveBusy = false }
+        }
+    }
+    LaunchedEffect(Unit) { loadArchive() }
     var title by remember { mutableStateOf("") }
     var streamUrl by remember { mutableStateOf("") }
     var category by remember { mutableStateOf(initialCategory) }
@@ -1229,6 +1285,27 @@ private fun MoviesPanel(
                 Text(if (onlineDub) geminiStatus else if (offlineDub) "دوبله آفلاین انتخاب شده است." else "برای دوبله، یکی از حالت‌های آفلاین یا آنلاین را روشن کنید.", color = Muted, fontSize = 11.sp)
             }
             Column(Modifier.weight(1.05f).fillMaxHeight().verticalScroll(rememberScrollState())) {
+                Text("فیلم‌های آزاد · Internet Archive", color = Gold, fontWeight = FontWeight.Bold)
+                Text(archiveStatus, color = Muted, fontSize = 11.sp)
+                TextButton(onClick = { loadArchive() }, enabled = !archiveBusy) { Text("بروزرسانی منبع") }
+                archive.forEach { (name, id) ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(name, color = Pale, modifier = Modifier.weight(1f), maxLines = 2)
+                        TextButton(enabled = !archiveBusy, onClick = {
+                            archiveBusy = true
+                            archiveStatus = "در حال دریافت لینک پخش…"
+                            scope.launch {
+                                try {
+                                    val uri = withContext(Dispatchers.IO) { archiveVideo(id) }
+                                    onPlayMovie(MovieItem(name, uri, category))
+                                    archiveStatus = "لینک دریافت شد؛ پخش را بررسی کنید."
+                                } catch (e: Exception) { archiveStatus = "لینک قابل پخش پیدا نشد یا اتصال ناموفق بود." }
+                                finally { archiveBusy = false }
+                            }
+                        }) { Text("پخش", color = Gold) }
+                    }
+                }
+                Divider(modifier = Modifier.padding(vertical = 8.dp))
                 Text("عنوان‌های به‌روز · $category", color = Gold, fontWeight = FontWeight.Bold)
                 if (catalogFiltered.isEmpty()) Text("فهرست آنلاین هنوز دریافت نشده است. کلید را ذخیره و بروزرسانی را بزنید.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
                 catalogFiltered.forEach { item ->

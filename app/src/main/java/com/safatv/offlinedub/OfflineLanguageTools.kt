@@ -8,6 +8,9 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -173,6 +176,8 @@ fun OfflineLanguageTools(
     var geminiKey by remember { mutableStateOf("") }
     var geminiKeys by remember { mutableStateOf(listOf<String>()) }
     val geminiKeyInputs = remember { mutableStateListOf("", "", "", "", "", "", "", "", "", "") }
+    val geminiKeyStates = remember { mutableStateListOf("idle", "idle", "idle", "idle", "idle", "idle", "idle", "idle", "idle", "idle") }
+    var activeGeminiKeyIndex by remember { mutableIntStateOf(-1) }
     var geminiKeyStatus by remember { mutableStateOf("کلید Gemini تنظیم نشده؛ ترجمه آفلاین فعال می‌ماند.") }
     var useGemini by remember { mutableStateOf(false) }
     var testingGemini by remember { mutableStateOf(false) }
@@ -263,7 +268,10 @@ fun OfflineLanguageTools(
         }
         var connectedSession: GeminiLiveDubbing? = null
         var lastFailure: Exception? = null
+        activeGeminiKeyIndex = -1
+        geminiKeyStates.indices.forEach { geminiKeyStates[it] = if (it < geminiKeys.size) "idle" else "empty" }
         for ((keyIndex, candidateKey) in geminiKeys.withIndex()) {
+            geminiKeyStates[keyIndex] = "testing"
             val candidateSession = GeminiLiveDubbing(
                 apiKey = candidateKey,
                 onStatus = statusCallback,
@@ -275,6 +283,8 @@ fun OfflineLanguageTools(
                 status = geminiKeyStatus
                 candidateSession.connect()
                 connectedSession = candidateSession
+                activeGeminiKeyIndex = keyIndex
+                geminiKeyStates[keyIndex] = "connected"
                 geminiKeyStatus = "اتصال با کلید شماره ${keyIndex + 1} موفق شد؛ دوبله زنده فعال است."
                 break
             } catch (cancelled: CancellationException) {
@@ -283,6 +293,7 @@ fun OfflineLanguageTools(
             } catch (e: Exception) {
                 candidateSession.close()
                 lastFailure = e
+                geminiKeyStates[keyIndex] = "failed"
                 geminiKeyStatus = "کلید شماره ${keyIndex + 1} وصل نشد؛ کلید بعدی به‌صورت خودکار امتحان می‌شود…"
                 status = geminiKeyStatus
             }
@@ -907,6 +918,7 @@ fun OfflineLanguageTools(
 
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         Text("کلیدهای شخصی Gemini (حداکثر ۱۰ کلید)", color = OfflineGold, fontSize = 14.sp)
+        Text("چراغ سبز: متصل و فعال  •  زرد: در حال آزمایش  •  قرمز: ناموفق  •  خاکستری: ذخیره‌شده/آماده", color = OfflineSoft, fontSize = 10.sp)
         Text(
             "کلید ذخیره‌شده قابل ویرایش نیست؛ برای تغییر، ابتدا همان کلید را حذف و سپس کلید جدید را وارد کنید.",
             color = OfflineSoft, fontSize = 11.sp
@@ -919,6 +931,17 @@ fun OfflineLanguageTools(
                         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        val lampColor = when (geminiKeyStates[index]) {
+                            "connected", "tested" -> Color(0xFF27D17F)
+                            "failed" -> Color(0xFFFF5252)
+                            "testing" -> Color(0xFFFFC247)
+                            "idle" -> Color(0xFF9E9E9E)
+                            else -> Color(0xFF555555)
+                        }
+                        Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                            Box(Modifier.size(13.dp).clip(androidx.compose.foundation.shape.CircleShape).background(lampColor))
+                            Text(if (activeGeminiKeyIndex == index) "فعال" else when (geminiKeyStates[index]) { "testing" -> "آزمایش"; "failed" -> "قطع"; "connected" -> "وصل"; "tested" -> "سالم"; else -> "آماده" }, color = OfflineSoft, fontSize = 9.sp)
+                        }
                         OutlinedTextField(
                             value = "••••••••••••••••",
                             onValueChange = {},
@@ -934,6 +957,8 @@ fun OfflineLanguageTools(
                                 if (updated.isEmpty()) clearGeminiApiKey(context)
                                 else saveGeminiApiKeys(context, updated)
                                 geminiKeys = updated
+                                activeGeminiKeyIndex = -1
+                                geminiKeyStates.indices.forEach { geminiKeyStates[it] = if (it < updated.size) "idle" else "empty" }
                                 geminiKey = updated.firstOrNull().orEmpty()
                                 geminiKeyInputs.indices.forEach { geminiKeyInputs[it] = "" }
                                 useGemini = false
@@ -974,6 +999,8 @@ fun OfflineLanguageTools(
                     saveGeminiApiKeys(context, candidates)
                     context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).edit().putBoolean("enabled", false).commit()
                     geminiKeys = candidates
+                    activeGeminiKeyIndex = -1
+                    geminiKeyStates.indices.forEach { geminiKeyStates[it] = if (it < candidates.size) "idle" else "empty" }
                     geminiKey = candidates.first()
                     geminiKeyInputs.indices.forEach { index -> geminiKeyInputs[index] = "" }
                     useGemini = false
@@ -990,6 +1017,8 @@ fun OfflineLanguageTools(
                     clearGeminiApiKey(context)
                     geminiKey = ""
                     geminiKeys = emptyList()
+                    activeGeminiKeyIndex = -1
+                    geminiKeyStates.indices.forEach { geminiKeyStates[it] = "empty" }
                     geminiKeyInputs.indices.forEach { index -> geminiKeyInputs[index] = "" }
                     useGemini = false
                     onGeminiToggle(false)
@@ -1015,21 +1044,26 @@ fun OfflineLanguageTools(
                             var successIndex = -1
                             var lastError: Exception? = null
                             for ((index, candidate) in geminiKeys.withIndex()) {
+                                geminiKeyStates[index] = "testing"
                                 val probe = GeminiLiveDubbing(candidate, onStatus = { })
                                 try {
                                     probe.connect()
                                     successIndex = index
+                                    geminiKeyStates[index] = "tested"
                                     break
                                 } catch (e: Exception) {
+                                    geminiKeyStates[index] = "failed"
                                     lastError = e
                                 } finally {
                                     probe.close()
                                 }
                             }
                             if (successIndex >= 0) {
-                                geminiKeyStatus = "آزمایش موفق بود؛ کلید شماره ${successIndex + 1} قابل استفاده است."
+                                activeGeminiKeyIndex = -1
+                                geminiKeyStatus = "آزمایش موفق بود؛ کلید شماره ${successIndex + 1} پاسخ داد. برای اتصال فعال، دوبله آنلاین را روشن کنید."
                                 status = "Gemini Live آماده دریافت صدای شبکه است."
                             } else {
+                                activeGeminiKeyIndex = -1
                                 val detail = lastError?.localizedMessage ?: "خطای ناشناخته"
                                 geminiKeyStatus = "هیچ‌یک از ${geminiKeys.size} کلید متصل نشد: $detail"
                             }
