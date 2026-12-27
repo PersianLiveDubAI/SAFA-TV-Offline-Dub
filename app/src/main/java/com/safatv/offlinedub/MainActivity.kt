@@ -111,14 +111,16 @@ private fun archiveAllowed(license: String): Boolean {
 private fun archiveCatalog(category: String): List<Pair<String, String>> {
     // Only list entries explicitly tagged Public Domain Mark or CC0; years are
     // metadata filters, not proof of copyright status.
-    val query = "mediatype:movies AND collection:feature_films AND year:[1998 TO 2026] AND (licenseurl:*publicdomain* OR licenseurl:*zero/1.0*)"
+    val query = "mediatype:movies AND collection:feature_films AND year:[1998 TO 2026] AND format:\"MPEG4\" AND (licenseurl:*publicdomain* OR licenseurl:*zero/1.0*)"
     val q = java.net.URLEncoder.encode(query, "UTF-8")
-    val docs = archiveJson("https://archive.org/advancedsearch.php?q=$q&fl[]=identifier&fl[]=title&fl[]=licenseurl&fl[]=year&sort[]=year%20desc&rows=3000&output=json").getJSONObject("response").getJSONArray("docs")
+    val docs = archiveJson("https://archive.org/advancedsearch.php?q=$q&fl[]=identifier&fl[]=title&fl[]=licenseurl&fl[]=year&fl[]=format&sort[]=year%20desc&rows=5000&output=json").getJSONObject("response").getJSONArray("docs")
     return (0 until docs.length()).mapNotNull { i ->
         val d = docs.optJSONObject(i) ?: return@mapNotNull null
         val id = d.optString("identifier")
         val license = d.optString("licenseurl")
-        if (!id.matches(Regex("[A-Za-z0-9_.-]+")) || !archiveAllowed(license)) null
+        val formats = d.optJSONArray("format")
+        val hasMpeg4 = formats != null && (0 until formats.length()).any { formats.optString(it).equals("MPEG4", true) }
+        if (!id.matches(Regex("[A-Za-z0-9_.-]+")) || !archiveAllowed(license) || !hasMpeg4) null
         else d.optString("title", id) to id
     }
 }
@@ -639,17 +641,28 @@ private fun SafaTvMainApp() {
     var pendingPlaylistChannels by remember { mutableStateOf(emptyList<TvChannel>()) }
     var brightness by remember { mutableFloatStateOf(0.65f) }
 
-    LaunchedEffect(full) {
-        val decor = (context as? Activity)?.window?.decorView ?: return@LaunchedEffect
-        @Suppress("DEPRECATION")
-        decor.systemUiVisibility = if (full) (
-            android.view.View.SYSTEM_UI_FLAG_FULLSCREEN or
-            android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-            android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-            android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-            android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
-            android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-        ) else android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+    // Full-player mode: draw edge-to-edge and hide both system bars so the video uses the entire screen.
+    val hostActivity = context as? Activity
+    DisposableEffect(hostActivity, full) {
+        val window = hostActivity?.window
+        val decor = window?.decorView
+        val oldVisibility = decor?.systemUiVisibility ?: 0
+        if (window != null && decor != null) {
+            androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, !full)
+            if (full) {
+                val controller = androidx.core.view.WindowInsetsControllerCompat(window, decor)
+                controller.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            } else {
+                androidx.core.view.WindowInsetsControllerCompat(window, decor).show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {
+            if (window != null && decor != null) {
+                androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, true)
+                decor.systemUiVisibility = oldVisibility
+            }
+        }
     }
     BackHandler(enabled = full) { full = false }
     BackHandler(enabled = tab || moviesTab) { if (tab) tab = false else moviesTab = false }
@@ -1133,6 +1146,8 @@ private fun SafaTvMainApp() {
                 } else if (moviesTab) {
                     MoviesPanel(
                         player = player, movies = movies,
+                        playerFullscreen = full,
+                        onPlayerFullscreenChange = { full = it },
                         onBack = { moviesTab = false },
                         initialCategory = selectedMovieCategory,
                         onCategoryChange = { selectedMovieCategory = it },
@@ -1232,7 +1247,7 @@ private fun VideoQualityControl(
 @Composable private fun PlayerSurface(player: ExoPlayer, modifier: Modifier) {
     AndroidView(modifier=modifier, factory={ ctx -> PlayerView(ctx).apply {
         this.player=player; useController=true; setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
-        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
     } }, update={it.player=player})
 }
 
@@ -1240,6 +1255,8 @@ private fun VideoQualityControl(
 private fun MoviesPanel(
     player: ExoPlayer,
     movies: List<MovieItem>,
+    playerFullscreen: Boolean,
+    onPlayerFullscreenChange: (Boolean) -> Unit,
     initialCategory: String,
     onCategoryChange: (String) -> Unit,
     onBack: () -> Unit,
@@ -1275,7 +1292,7 @@ private fun MoviesPanel(
         scope.launch {
             try {
                 archive = withContext(Dispatchers.IO) { archiveCatalog(category) }
-                archiveStatus = if (archive.isEmpty()) "فیلم با مجوز مشخص پیدا نشد." else "${archive.size} عنوان با مجوز عمومی"
+                archiveStatus = if (archive.isEmpty()) "فیلم MP4 با مجوز عمومی پیدا نشد." else "${archive.size} نتیجه دارای MP4 و مجوز عمومی؛ سقف دریافت ۵۰۰۰ عنوان. فایل هنگام پخش دوباره بررسی می‌شود."
             } catch (e: Exception) { archiveStatus = "خطای اتصال به Internet Archive؛ دوباره تلاش کنید." }
             finally { archiveBusy = false }
         }
@@ -1337,13 +1354,8 @@ private fun MoviesPanel(
         }
     }
     LaunchedEffect(category, apiKey, selectedYear) { catalog = emptyList(); refreshCatalog() }
-    // Film screen uses the full available height; keep only a narrow horizontal gutter.
-    Column(Modifier.fillMaxSize().background(Color(0xFF062B38)).padding(horizontal = 4.dp, vertical = 0.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
-            OutlinedButton(onClick = onBack, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                Text("بازگشت", fontSize = 10.sp)
-            }
-        }
+    // The full-player system-bar handling above also applies while the movie player is expanded.
+    Column(Modifier.fillMaxSize().background(Color(0xFF062B38)).padding(horizontal = 0.dp, vertical = 0.dp)) {
         var showMovieSettings by remember { mutableStateOf(false) }
         if (showMovieSettings) {
             AlertDialog(onDismissRequest = { showMovieSettings = false },
@@ -1374,16 +1386,26 @@ private fun MoviesPanel(
                 confirmButton = { TextButton(onClick = { showMovieSettings = false }) { Text("بستن") } })
         }
         androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
-        Row(Modifier.fillMaxWidth().weight(1f).fillMaxHeight(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (playerFullscreen) {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                PlayerSurface(player, Modifier.fillMaxSize())
+                IconButton(onClick = { onPlayerFullscreenChange(false) }, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "بازگشت به فهرست", tint = Gold)
+                }
+                if (showSubtitles && caption.isNotBlank()) Text(caption, color = Color.White, textAlign = TextAlign.Center,
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(8.dp).background(Color(0xCC160A2B)).padding(6.dp))
+            }
+        } else Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Column(Modifier.weight(20f).fillMaxHeight().verticalScroll(rememberScrollState())) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = onBack, contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp), modifier = Modifier.height(28.dp)) { Text("بازگشت", fontSize = 9.sp) }
                     TextButton(onClick = { showMovieSettings = true }, contentPadding = PaddingValues(horizontal = 3.dp, vertical = 0.dp)) {
                         Icon(Icons.Default.Settings, "تنظیمات", tint = Gold, modifier = Modifier.size(14.dp))
                         Text("تنظیمات", color = Gold, fontSize = 9.sp)
                     }
                     TextButton(onClick = { loadArchive() }, enabled = !archiveBusy, contentPadding = PaddingValues(horizontal = 3.dp, vertical = 0.dp)) {
                         Icon(Icons.Default.Refresh, "بروزرسانی", tint = Gold, modifier = Modifier.size(14.dp))
-                        Text("بروزرسانی", color = Gold, fontSize = 9.sp)
+                        Text("بروزرسانی آرشیو", color = Gold, fontSize = 9.sp)
                     }
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
@@ -1457,12 +1479,21 @@ private fun MoviesPanel(
                         onPlayMovie(MovieItem("Sprite Fright", "https://upload.wikimedia.org/wikipedia/commons/7/76/Sprite_Fright_-_Blender_Open_Movie-full_movie.webm", category))
                     }) { Text("پخش داخل برنامه", color = Gold) }
                 }
-                Text("آرشیو فیلم‌های خارجی · Internet Archive", color = Gold, fontWeight = FontWeight.Bold)
-                Text("اطلاعات و پوسترها: TMDB؛ پخش فقط از فایل‌های دارای مجوز.", color = Muted, fontSize = 8.sp)
+                Text("آرشیو تا ۵۰۰۰ فیلم خارجی · ۱۹۹۸ تا ۲۰۲۶ · Internet Archive", color = Gold, fontWeight = FontWeight.Bold)
+                Text("پوستر و منبع هر عنوان از Internet Archive؛ فقط رکوردهای دارای MPEG4 و مجوز CC0 / Public Domain فهرست می‌شوند. لینک منبع کنار هر فیلم است.", color = Muted, fontSize = 8.sp)
                 Text(archiveStatus, color = Muted, fontSize = 11.sp)
                 archive.forEach { (name, id) ->
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(name, color = Pale, modifier = Modifier.weight(1f), maxLines = 2)
+                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF0B5363)).padding(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        AsyncImage(
+                            model = "https://archive.org/services/img/$id",
+                            contentDescription = "پوستر $name",
+                            modifier = Modifier.width(48.dp).height(68.dp).clip(RoundedCornerShape(5.dp)),
+                            contentScale = ContentScale.Crop
+                        )
+                        Text(name, color = Pale, modifier = Modifier.weight(1f).padding(horizontal = 6.dp), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        TextButton(onClick = {
+                            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://archive.org/details/$id"))) }
+                        }) { Text("منبع", color = Muted, fontSize = 10.sp) }
                         TextButton(enabled = !archiveBusy, onClick = {
                             archiveBusy = true
                             archiveStatus = "در حال دریافت لینک پخش…"
@@ -1490,9 +1521,11 @@ private fun MoviesPanel(
                 }
             }
             Column(Modifier.weight(80f).fillMaxHeight()) {
-                Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(14.dp)).background(Color.Black)) {
+                Box(Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)).background(Color.Black)) {
                     PlayerSurface(player, Modifier.fillMaxSize())
-
+                    IconButton(onClick = { onPlayerFullscreenChange(true) }, modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)) {
+                        Icon(Icons.Default.Fullscreen, contentDescription = "بزرگ‌نمایی پنجره پخش", tint = Gold)
+                    }
                     if (showSubtitles && caption.isNotBlank()) Text(caption, color = Color.White, textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(8.dp).background(Color(0xCC160A2B)).padding(6.dp))
                 }
 
