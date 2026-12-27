@@ -1029,6 +1029,7 @@ private fun SafaTvMainApp() {
                         }
                         }
                     }
+                    }
                 } else if (moviesTab) {
                     MoviesPanel(
                         player = player, movies = movies,
