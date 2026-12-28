@@ -91,6 +91,110 @@ private val DeepViolet = Color(0xFF063744)
 
 private data class SavedPlaylist(val name: String, val address: String)
 private data class MovieItem(val title: String, val uri: String, val category: String)
+private data class LicensedVodItem(
+    val title: String,
+    val year: Int,
+    val category: String,
+    val streamUrl: String,
+    val posterUrl: String? = null,
+    val sourceUrl: String,
+    val rightsApproved: Boolean = false
+)
+
+private fun readLicensedVod(context: android.content.Context): List<LicensedVodItem> {
+    val raw = context.getSharedPreferences("safa_licensed_vod", android.content.Context.MODE_PRIVATE)
+        .getString("items", "[]") ?: "[]"
+    return runCatching {
+        val a = JSONArray(raw)
+        (0 until a.length()).mapNotNull { i ->
+            val o = a.optJSONObject(i) ?: return@mapNotNull null
+            val stream = o.optString("streamUrl")
+            if (stream.isBlank()) null else LicensedVodItem(
+                o.optString("title", "فیلم"), o.optInt("year"), o.optString("category", "فیلم خارجی"),
+                stream, o.optString("posterUrl").takeIf { it.isNotBlank() }, o.optString("sourceUrl"),
+                o.optBoolean("rightsApproved", false)
+            )
+        }
+    }.getOrDefault(emptyList())
+}
+
+private fun writeLicensedVod(context: android.content.Context, items: List<LicensedVodItem>) {
+    val a = JSONArray()
+    items.forEach { m -> a.put(JSONObject().put("title", m.title).put("year", m.year)
+        .put("category", m.category).put("streamUrl", m.streamUrl).put("posterUrl", m.posterUrl ?: "")
+        .put("sourceUrl", m.sourceUrl).put("rightsApproved", m.rightsApproved)) }
+    context.getSharedPreferences("safa_licensed_vod", android.content.Context.MODE_PRIVATE)
+        .edit().putString("items", a.toString()).apply()
+}
+
+private fun fetchLicensedVodFeed(feedUrl: String): List<LicensedVodItem> {
+    require(feedUrl.startsWith("https://", true)) { "فهرست محتوای دارای مجوز باید از HTTPS دریافت شود." }
+    val root = archiveJson(feedUrl)
+    val array = root.optJSONArray("movies") ?: throw IllegalStateException("فیلد movies در JSON پیدا نشد")
+    return (0 until array.length()).mapNotNull { i ->
+        val o = array.optJSONObject(i) ?: return@mapNotNull null
+        if (!o.optString("rights").equals("licensed", true)) return@mapNotNull null
+        val stream = o.optString("streamUrl")
+        val parsed = runCatching { Uri.parse(stream) }.getOrNull() ?: return@mapNotNull null
+        val ext = parsed.lastPathSegment?.substringAfterLast('.', "")?.lowercase(java.util.Locale.ROOT)
+        if (parsed.scheme != "https" || ext !in setOf("mp4", "m3u8")) return@mapNotNull null
+        LicensedVodItem(
+            o.optString("title", "فیلم بدون عنوان"), o.optInt("year"),
+            o.optString("category", "فیلم خارجی"), stream,
+            o.optString("poster").takeIf { it.startsWith("https://", true) }, feedUrl, false
+        )
+    }.distinctBy { it.streamUrl }
+}
+
+private data class LiveMovieChannel(
+    val name: String,
+    val streamUrl: String,
+    val logoUrl: String? = null,
+    val source: String = "",
+    val rightsApproved: Boolean = false
+)
+
+private const val DEFAULT_MOVIES_M3U = "https://iptv-org.github.io/iptv/categories/movies.m3u"
+private const val FREE_CODECS_MOVIES_PAGE = "https://www.free-codecs.com/app/iptv-finder/playlist/?cat=movies"
+
+private fun readLiveMovieChannels(context: android.content.Context): List<LiveMovieChannel> {
+    val raw = context.getSharedPreferences("safa_live_movies", android.content.Context.MODE_PRIVATE)
+        .getString("channels", "[]") ?: "[]"
+    return runCatching {
+        val a = JSONArray(raw)
+        (0 until a.length()).mapNotNull { i ->
+            val o = a.optJSONObject(i) ?: return@mapNotNull null
+            val url = o.optString("url")
+            if (url.isBlank()) null else LiveMovieChannel(
+                o.optString("name", "شبکه فیلم"), url,
+                o.optString("logo").takeIf { it.isNotBlank() },
+                o.optString("source"), o.optBoolean("rightsApproved", false)
+            )
+        }
+    }.getOrDefault(emptyList())
+}
+
+private fun writeLiveMovieChannels(context: android.content.Context, items: List<LiveMovieChannel>) {
+    val a = JSONArray()
+    items.forEach { c -> a.put(JSONObject()
+        .put("name", c.name).put("url", c.streamUrl).put("logo", c.logoUrl ?: "")
+        .put("source", c.source).put("rightsApproved", c.rightsApproved)) }
+    context.getSharedPreferences("safa_live_movies", android.content.Context.MODE_PRIVATE)
+        .edit().putString("channels", a.toString()).apply()
+}
+
+private fun checkLiveStream(url: String): String {
+    require(url.startsWith("https://", true) || url.startsWith("http://", true)) { "نشانی استریم معتبر نیست" }
+    val c = (URL(url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 8000; readTimeout = 8000; instanceFollowRedirects = true
+        requestMethod = "GET"; setRequestProperty("Range", "bytes=0-0")
+        setRequestProperty("User-Agent", "SAFA-TV/1.0")
+    }
+    return try {
+        val code = c.responseCode
+        if (code in 200..299) "پاسخ سرور برقرار است (HTTP $code)" else "سرور پاسخ HTTP $code داد"
+    } finally { c.disconnect() }
+}
 
 // Internet Archive: only items explicitly marked public domain or CC0.
 private fun archiveJson(url: String): JSONObject {
@@ -107,10 +211,11 @@ private fun archiveAllowed(license: String): Boolean {
     val l = license.lowercase(java.util.Locale.US).trim().trimEnd('/')
     return l == "http://creativecommons.org/publicdomain/zero/1.0" || l == "https://creativecommons.org/publicdomain/zero/1.0" || l == "http://creativecommons.org/publicdomain/mark/1.0" || l == "https://creativecommons.org/publicdomain/mark/1.0"
 }
-private fun archiveCatalog(selectedYear: Int): List<Pair<String, String>> {
+private fun archiveCatalog(selectedYear: Int?): List<Pair<String, String>> {
     // Only list entries explicitly tagged Public Domain Mark or CC0; years are
     // metadata filters, not proof of copyright status.
-    val query = "mediatype:movies AND year:$selectedYear AND (licenseurl:*publicdomain* OR licenseurl:*zero/1.0*)"
+    val yearFilter = selectedYear?.let { "year:$it" } ?: "year:[1998 TO 2026]"
+    val query = "mediatype:movies AND $yearFilter AND (licenseurl:*publicdomain* OR licenseurl:*zero/1.0*)"
     val q = java.net.URLEncoder.encode(query, "UTF-8")
     val docs = archiveJson("https://archive.org/advancedsearch.php?q=$q&fl[]=identifier&fl[]=title&fl[]=licenseurl&fl[]=year&fl[]=format&sort[]=year%20desc&rows=5000&output=json").getJSONObject("response").getJSONArray("docs")
     return (0 until docs.length()).mapNotNull { i ->
@@ -544,6 +649,8 @@ private fun SafaTvMainApp() {
 
     var tab by remember { mutableStateOf(false) }
     var moviesTab by remember { mutableStateOf(false) }
+    var liveMoviesTab by remember { mutableStateOf(false) }
+    var liveMovieChannels by remember { mutableStateOf(readLiveMovieChannels(context)) }
     var movies by remember { mutableStateOf(readSavedMovies(context)) }
     var selectedMovieCategory by remember { mutableStateOf("فیلم خارجی") }
     var full by remember { mutableStateOf(false) }
@@ -593,7 +700,7 @@ private fun SafaTvMainApp() {
         }
     }
     BackHandler(enabled = full) { full = false }
-    BackHandler(enabled = tab || moviesTab) { if (tab) tab = false else moviesTab = false }
+    BackHandler(enabled = tab || moviesTab || liveMoviesTab) { if (tab) tab = false else if (moviesTab) moviesTab = false else liveMoviesTab = false }
 
     val countryCodes = remember { java.util.Locale.getISOCountries().sortedBy { java.util.Locale("", it).getDisplayCountry(java.util.Locale("fa")) } }
     var country by remember { mutableStateOf("") }
@@ -729,7 +836,7 @@ private fun SafaTvMainApp() {
         Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF041F2A), Color(0xFF07596A), Color(0xFF062B38))))
             .padding(if (full) 0.dp else 4.dp)) {
             Column(Modifier.fillMaxSize()) {
-                if (!tab && !moviesTab) {
+                if (!tab && !moviesTab && !liveMoviesTab) {
                     if (full) {
                         Box(Modifier.fillMaxSize().background(Color.Black)) {
                             PlayerSurface(player, Modifier.fillMaxSize())
@@ -834,7 +941,8 @@ private fun SafaTvMainApp() {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
                                         Image(painterResource(R.drawable.safa_logo), "SAFA TV", Modifier.size(26.dp))
                                         IconButton(onClick = { tab = true }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.Menu, "ابزارها", tint = Gold) }
-                                        IconButton(onClick = { moviesTab = true }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.Movie, "فیلم‌ها", tint = Gold) }
+                                        IconButton(onClick = { moviesTab = true }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.Movie, "آرشیو فیلم‌ها", tint = Gold) }
+                                        IconButton(onClick = { liveMoviesTab = true }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.LiveTv, "فیلم زنده", tint = Gold) }
                                     }
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.Center) {
@@ -1071,6 +1179,40 @@ private fun SafaTvMainApp() {
                         }
                     }
                     }
+                } else if (liveMoviesTab) {
+                    LiveMoviesPanel(
+                        channels = liveMovieChannels,
+                        onBack = { liveMoviesTab = false },
+                        importStatus = status,
+                        importing = loading,
+                        onImport = {
+                            scope.launch {
+                                loading = true
+                                try {
+                                    val imported = withContext(Dispatchers.IO) { M3uParser.fromUrl(DEFAULT_MOVIES_M3U) }
+                                    val refreshed = imported.map { LiveMovieChannel(it.name, it.streamUrl, it.logoUrl, DEFAULT_MOVIES_M3U, false) }
+                                    val refreshedUrls = refreshed.map { it.streamUrl }.toSet()
+                                    val merged = (liveMovieChannels.filterNot { it.streamUrl in refreshedUrls } + refreshed)
+                                        .distinctBy { it.streamUrl }
+                                    liveMovieChannels = merged
+                                    writeLiveMovieChannels(context, merged)
+                                } catch (e: Exception) { status = "دریافت فهرست فیلم ناموفق بود: ${e.localizedMessage ?: "خطا"}" }
+                                finally { loading = false }
+                            }
+                        },
+                        onToggleRights = { item, approved ->
+                            liveMovieChannels = liveMovieChannels.map { if (it.streamUrl == item.streamUrl) it.copy(rightsApproved = approved) else it }
+                            writeLiveMovieChannels(context, liveMovieChannels)
+                        },
+                        onPlay = { item ->
+                            if (!item.rightsApproved) status = "پخش مسدود است؛ ابتدا مجوز این شبکه را بررسی و تأیید کنید."
+                            else {
+                                selected = -1; playbackRequested = false
+                                runCatching { player.setMediaItem(MediaItem.fromUri(item.streamUrl)); player.prepare(); player.playWhenReady = true }
+                                    .onFailure { status = "پخش استریم ناموفق بود: ${it.localizedMessage ?: "خطا"}" }
+                            }
+                        }
+                    )
                 } else if (moviesTab) {
                     MoviesPanel(
                         player = player, movies = movies,
@@ -1180,6 +1322,69 @@ private fun VideoQualityControl(
 }
 
 @Composable
+private fun LiveMoviesPanel(
+    channels: List<LiveMovieChannel>,
+    onBack: () -> Unit,
+    importStatus: String,
+    importing: Boolean,
+    onImport: () -> Unit,
+    onToggleRights: (LiveMovieChannel, Boolean) -> Unit,
+    onPlay: (LiveMovieChannel) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var checking by remember { mutableStateOf("") }
+    var health by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val visible = channels.filter { query.isBlank() || it.name.contains(query, true) }
+    Column(Modifier.fillMaxSize().background(Color(0xFF062B38)).padding(10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onBack) { Text("بازگشت") }
+            Text("Live Movies · کانال‌های فیلم", color = Gold, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Button(onClick = onImport, enabled = !importing) { Text(if (importing) "در حال دریافت…" else "دریافت فهرست فیلم") }
+        }
+        if (importStatus.isNotBlank()) Text(importStatus, color = Muted, fontSize = 10.sp)
+        Text("منبع اولیه: IPTV-org Movies. فهرست Free-Codecs یک فهرست کانال زنده و مبتنی بر iptv-org است، نه آرشیو VOD. دسترس‌پذیری استریم یا عمومی‌بودن آن به‌تنهایی اثبات مجوز پخش نیست.", color = Muted, fontSize = 11.sp)
+        Text("کانال‌ها: ${channels.size}  ·  مجوز تأییدشده توسط مدیر: ${channels.count { it.rightsApproved }}  ·  در انتظار بررسی: ${channels.count { !it.rightsApproved }}", color = Gold, fontSize = 12.sp)
+        OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("جست‌وجوی کانال") })
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(FREE_CODECS_MOVIES_PAGE))) } }) { Text("صفحه IPTV Finder", color = Crystal) }
+            TextButton(onClick = { runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(DEFAULT_MOVIES_M3U))) } }) { Text("فهرست M3U مرجع", color = Crystal) }
+        }
+        Divider(color = Gold.copy(alpha = .5f))
+        if (channels.isEmpty()) Text("هنوز کانالی وارد نشده است. برای دریافت فهرست عمومی Movies، دکمه دریافت فهرست را بزنید.", color = Muted, modifier = Modifier.padding(12.dp))
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            itemsIndexed(visible, key = { _, item -> item.streamUrl }) { _, item ->
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF0B5363)).padding(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (!item.logoUrl.isNullOrBlank()) AsyncImage(model = item.logoUrl, contentDescription = null, modifier = Modifier.size(42.dp).clip(RoundedCornerShape(5.dp)), contentScale = ContentScale.Fit)
+                    Column(Modifier.weight(1f).padding(horizontal = 7.dp)) {
+                        Text(item.name, color = Pale, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                        Text(if (item.rightsApproved) "مجوز توسط مسئول محتوا تأیید شده" else "در انتظار تأیید مجوز", color = if (item.rightsApproved) Color(0xFF7BE0A0) else Color(0xFFFFC46B), fontSize = 10.sp)
+                        Text(health[item.streamUrl] ?: "وضعیت استریم هنوز بررسی نشده", color = Muted, fontSize = 9.sp, maxLines = 1)
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        TextButton(enabled = checking != item.streamUrl, onClick = {
+                            checking = item.streamUrl
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) { runCatching { checkLiveStream(item.streamUrl) }.getOrElse { "بررسی ناموفق: ${it.localizedMessage ?: "خطا"}" } }
+                                health = health + (item.streamUrl to result)
+                                checking = ""
+                            }
+                        }) { Text(if (checking == item.streamUrl) "…" else "آزمایش", color = Crystal, fontSize = 10.sp) }
+                        TextButton(enabled = item.rightsApproved, onClick = { onPlay(item) }) { Text("پخش", color = if (item.rightsApproved) Gold else Muted, fontSize = 11.sp) }
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Checkbox(checked = item.rightsApproved, onCheckedChange = { onToggleRights(item, it) })
+                        Text("تأیید مجوز", color = Muted, fontSize = 8.sp)
+                    }
+                }
+            }
+        }
+        Text("تأیید مجوز، اقدام مدیریتی دستی است و فقط زمانی انجام شود که مجوز کتبی/شرایط پخش از صاحب شبکه بررسی شده باشد. این برنامه نمی‌تواند از روی M3U مالکیت یا مجوز را خودکار اثبات کند.", color = Muted, fontSize = 9.sp)
+    }
+}
+
+@Composable
 private fun MoviesPanel(
     player: ExoPlayer,
     movies: List<MovieItem>,
@@ -1207,18 +1412,37 @@ private fun MoviesPanel(
     var archiveStatus by remember { mutableStateOf("در حال دریافت آرشیو آنلاین…") }
     var archiveBusy by remember { mutableStateOf(false) }
     var category by remember { mutableStateOf("فیلم خارجی") }
-    var selectedYear by remember { mutableStateOf(2026) }
+    var selectedYear by remember { mutableIntStateOf(0) }
     var yearMenuExpanded by remember { mutableStateOf(false) }
     var title by remember { mutableStateOf("") }
     var streamUrl by remember { mutableStateOf("") }
     var search by remember { mutableStateOf("") }
     var showAdd by remember { mutableStateOf(false) }
+    var licensedFeedUrl by remember { mutableStateOf("") }
+    var licensedFeedStatus by remember { mutableStateOf("فهرست JSON متعلق به صاحب مجوز را وارد کنید.") }
+    var licensedFeedBusy by remember { mutableStateOf(false) }
+    var licensedItems by remember { mutableStateOf(readLicensedVod(context)) }
+    fun importLicensedFeed() {
+        licensedFeedBusy = true
+        licensedFeedStatus = "در حال دریافت فهرست HTTPS و بررسی ساختار…"
+        scope.launch {
+            try {
+                val fetched = withContext(Dispatchers.IO) { fetchLicensedVodFeed(licensedFeedUrl.trim()) }
+                val refreshedUrls = fetched.map { it.streamUrl }.toSet()
+                val merged = (licensedItems.filterNot { it.streamUrl in refreshedUrls } + fetched).distinctBy { it.streamUrl }
+                licensedItems = merged
+                writeLicensedVod(context, merged)
+                licensedFeedStatus = "${fetched.size} عنوان دارای ادعای مجوز وارد شد؛ همه تا بررسی حقوقی در انتظار تأیید هستند."
+            } catch (e: Exception) { licensedFeedStatus = "ورود فهرست ناموفق بود: ${e.localizedMessage ?: "خطا"}" }
+            finally { licensedFeedBusy = false }
+        }
+    }
     fun loadArchive() {
         archiveBusy = true
         archiveStatus = "در حال دریافت فهرست منابع ویدئویی مجاز…"
         scope.launch {
             try {
-                archive = withContext(Dispatchers.IO) { archiveCatalog(selectedYear) }
+                archive = withContext(Dispatchers.IO) { archiveCatalog(selectedYear.takeIf { it != 0 }) }
                 archiveStatus = if (archive.isEmpty()) "برای این سال، ویدئوی MP4 با مجوز عمومی/CC0 پیدا نشد." else "${archive.size} عنوان از Internet Archive؛ برای هر عنوان لینک ویدئوی واقعی هنگام پخش بررسی می‌شود."
             } catch (e: Exception) { archiveStatus = "اتصال به Internet Archive ناموفق بود؛ دوباره تلاش کنید." }
             finally { archiveBusy = false }
@@ -1266,9 +1490,10 @@ private fun MoviesPanel(
                 Box {
                     TextButton(onClick = { yearMenuExpanded = true }, modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(2.dp)) {
-                        Text("سال آرشیو: $selectedYear ▾", color = Gold, fontSize = 10.sp)
+                        Text("سال آرشیو: ${if (selectedYear == 0) "همه سال‌ها" else selectedYear} ▾", color = Gold, fontSize = 10.sp)
                     }
                     DropdownMenu(expanded = yearMenuExpanded, onDismissRequest = { yearMenuExpanded = false }) {
+                        DropdownMenuItem(text = { Text("همه سال‌ها · حداکثر ۵۰۰۰ نتیجه") }, onClick = { selectedYear = 0; yearMenuExpanded = false })
                         (2026 downTo 1998).forEach { year ->
                             DropdownMenuItem(text = { Text(year.toString()) }, onClick = {
                                 selectedYear = year
@@ -1287,6 +1512,33 @@ private fun MoviesPanel(
                 OutlinedButton(onClick = onPickMovie, modifier = Modifier.fillMaxWidth()) {
                     Text("افزودن فایل فیلم از گوشی")
                 }
+                Text("اتصال آرشیو VOD دارای مجوز", color = Gold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                OutlinedTextField(value = licensedFeedUrl, onValueChange = { licensedFeedUrl = it },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("آدرس HTTPS فهرست JSON صاحب مجوز") },
+                    placeholder = { Text("https://provider.example/catalog.json") })
+                OutlinedButton(onClick = { importLicensedFeed() }, enabled = !licensedFeedBusy && licensedFeedUrl.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+                    Text(if (licensedFeedBusy) "در حال دریافت…" else "دریافت فهرست مجاز")
+                }
+                Text(licensedFeedStatus, color = Muted, fontSize = 9.sp)
+                Text("فهرست VOD واردشده · تأیید حقوق پیش از پخش", color = Gold, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                licensedItems.filter { search.isBlank() || it.title.contains(search, true) }.forEach { item ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(7.dp)).background(Color(0xFF0B5363)).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (!item.posterUrl.isNullOrBlank()) AsyncImage(model = item.posterUrl, contentDescription = null, modifier = Modifier.width(34.dp).height(48.dp), contentScale = ContentScale.Crop)
+                        Column(Modifier.weight(1f).padding(horizontal = 5.dp)) {
+                            Text(item.title, color = Pale, fontSize = 10.sp, maxLines = 2)
+                            Text(if (item.rightsApproved) "مجوز بررسی و تأیید شده" else "در انتظار بررسی سند مجوز", color = if (item.rightsApproved) Color(0xFF7BE0A0) else Color(0xFFFFC46B), fontSize = 8.sp)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Checkbox(checked = item.rightsApproved, onCheckedChange = { checked ->
+                                licensedItems = licensedItems.map { if (it.streamUrl == item.streamUrl) it.copy(rightsApproved = checked) else it }
+                                writeLicensedVod(context, licensedItems)
+                            })
+                            Text("تأیید", color = Muted, fontSize = 8.sp)
+                        }
+                        TextButton(enabled = item.rightsApproved, onClick = { onPlayMovie(MovieItem(item.title, item.streamUrl, item.category)) }) { Text("پخش", color = if (item.rightsApproved) Gold else Muted, fontSize = 10.sp) }
+                    }
+                }
                 if (category == "فیلم خارجی" && (search.isBlank() || "Singularity".contains(search, true))) {
                     Text("Singularity (2026) · فیلم کوتاه آزاد", color = Gold, fontWeight = FontWeight.Bold)
                     Text("Blender Studio · CC BY 4.0 · https://creativecommons.org/licenses/by/4.0/", color = Muted, fontSize = 10.sp)
@@ -1302,8 +1554,8 @@ private fun MoviesPanel(
                         onPlayMovie(MovieItem("Sprite Fright", "https://upload.wikimedia.org/wikipedia/commons/7/76/Sprite_Fright_-_Blender_Open_Movie-full_movie.webm", category))
                     }) { Text("پخش داخل برنامه", color = Gold) }
                 }
-                Text("آرشیو آنلاین قابل پخش · Internet Archive", color = Gold, fontWeight = FontWeight.Bold)
-                Text("فقط ویدئوهای دارای فایل MP4 و مجوز ثبت‌شدهٔ Public Domain یا CC0 نمایش داده می‌شوند؛ با زدن پخش، فایل واقعی مستقیماً در پلیر SAFA TV باز می‌شود.", color = Muted, fontSize = 8.sp)
+                Text("آرشیو آنلاین قابل پخش · Internet Archive · سقف ۵۰۰۰ نتیجه", color = Gold, fontWeight = FontWeight.Bold)
+                Text("فقط رکوردهای دارای مجوز Public Domain Mark یا CC0 و فایل MP4 عمومی نمایش داده می‌شوند. عدد ۵۰۰۰ سقف جست‌وجو است، نه تضمین تعداد فیلم واجد شرایط؛ مجوز و فایل هنگام پخش دوباره بررسی می‌شوند.", color = Muted, fontSize = 8.sp)
                 Text(archiveStatus, color = Muted, fontSize = 11.sp)
                 archiveFiltered.forEach { (name, id) ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF0B5363)).padding(5.dp), verticalAlignment = Alignment.CenterVertically) {
