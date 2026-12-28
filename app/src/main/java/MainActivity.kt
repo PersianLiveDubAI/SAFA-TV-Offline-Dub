@@ -1035,11 +1035,11 @@ private fun SafaTvMainApp() {
                                     } else {
                                         PlayerSurface(player, Modifier.fillMaxSize())
                                     }
-                                    Box(Modifier.fillMaxSize().pointerInput(player) {
-                                        detectVerticalDragGestures { change, dragAmount ->
-                                            val rightSide = change.position.x >= size.width / 2f
-                                            if (rightSide) { player.volume = (player.volume - dragAmount / size.height.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f); volume = player.volume }
-                                            else {
+                                    // Two tall, visually hidden touch rails: brightness on the left,
+                                    // volume on the right. Their hit areas are deliberately wide.
+                                    Box(Modifier.align(Alignment.CenterStart).fillMaxHeight(0.88f).width(76.dp)
+                                        .pointerInput(player) {
+                                            detectVerticalDragGestures { change, dragAmount ->
                                                 val activity = context as? Activity
                                                 if (activity != null) {
                                                     val current = activity.window.attributes.screenBrightness.let { if (it < 0f) brightness else it }
@@ -1048,10 +1048,17 @@ private fun SafaTvMainApp() {
                                                     params.screenBrightness = brightness
                                                     activity.window.attributes = params
                                                 }
+                                                change.consume()
                                             }
-                                            change.consume()
-                                        }
-                                    }) { }
+                                        })
+                                    Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight(0.88f).width(76.dp)
+                                        .pointerInput(player) {
+                                            detectVerticalDragGestures { change, dragAmount ->
+                                                player.volume = (player.volume - dragAmount / size.height.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                                                volume = player.volume
+                                                change.consume()
+                                            }
+                                        })
                                     if (recordingIndicator) {
                                         Row(
                                             modifier = Modifier.align(Alignment.BottomEnd)
@@ -1441,10 +1448,10 @@ private fun LiveMoviesPanel(
                                     .background(Color(0xFF0B5363)).padding(horizontal = 3.dp, vertical = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                                     if (!item.logoUrl.isNullOrBlank()) AsyncImage(model = item.logoUrl, contentDescription = null,
-                                        modifier = Modifier.size(32.dp).clip(RoundedCornerShape(4.dp)), contentScale = ContentScale.Fit)
+                                        modifier = Modifier.size(58.dp).clip(RoundedCornerShape(5.dp)), contentScale = ContentScale.Fit)
                                     Column(Modifier.weight(1f).padding(horizontal = 2.dp), verticalArrangement = Arrangement.Center) {
-                                        Text(item.name, color = Pale, fontWeight = FontWeight.SemiBold, fontSize = 9.sp,
-                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(item.name, color = Pale, fontWeight = FontWeight.SemiBold, fontSize = 11.sp,
+                                            maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         Text(if (item.rightsApproved) "مجوز تأیید شده" else "در انتظار تأیید مجوز",
                                             color = if (item.rightsApproved) Color(0xFF7BE0A0) else Color(0xFFFFC46B),
                                             fontSize = 7.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1485,26 +1492,30 @@ private fun LiveMoviesPanel(
                             fontSize = 9.sp,
                             modifier = Modifier.align(Alignment.TopStart).padding(7.dp)
                         )
-                        // Invisible, elongated touch sliders: brightness left, volume right.
-                        // The controls remain interactive while their visuals are fully hidden.
+                        // Invisible elongated touch rails. Swipe up/down anywhere in each
+                        // wide side strip; no icons, tracks, or slider thumb are drawn.
                         var brightness by remember { mutableFloatStateOf(0.5f) }
                         var volume by remember { mutableFloatStateOf(player.volume) }
-                        Box(Modifier.align(Alignment.CenterStart).padding(start = 2.dp)
-                            .width(58.dp).height(250.dp), contentAlignment = Alignment.Center) {
-                            Slider(value = brightness, onValueChange = { value ->
-                                brightness = value
-                                (context as? Activity)?.window?.let { window ->
-                                    val attrs = window.attributes
-                                    attrs.screenBrightness = value
-                                    window.attributes = attrs
+                        Box(Modifier.align(Alignment.CenterStart).fillMaxHeight(0.88f).width(76.dp)
+                            .pointerInput(player) {
+                                detectVerticalDragGestures { change, dragAmount ->
+                                    brightness = (brightness - dragAmount / size.height.coerceAtLeast(1).toFloat()).coerceIn(0.05f, 1f)
+                                    (context as? Activity)?.window?.let { window ->
+                                        val attrs = window.attributes
+                                        attrs.screenBrightness = brightness
+                                        window.attributes = attrs
+                                    }
+                                    change.consume()
                                 }
-                            }, modifier = Modifier.width(232.dp).height(52.dp).rotate(270f).alpha(0f))
-                        }
-                        Box(Modifier.align(Alignment.CenterEnd).padding(end = 2.dp)
-                            .width(58.dp).height(250.dp), contentAlignment = Alignment.Center) {
-                            Slider(value = volume, onValueChange = { value -> volume = value; player.volume = value },
-                                modifier = Modifier.width(232.dp).height(52.dp).rotate(270f).alpha(0f))
-                        }
+                            })
+                        Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight(0.88f).width(76.dp)
+                            .pointerInput(player) {
+                                detectVerticalDragGestures { change, dragAmount ->
+                                    volume = (player.volume - dragAmount / size.height.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                                    player.volume = volume
+                                    change.consume()
+                                }
+                            })
                         IconButton(onClick = { onPlayerFullscreenChange(true) },
                             modifier = Modifier.align(Alignment.TopEnd).padding(5.dp)
                                 .background(Color(0x66062B38), CircleShape).size(34.dp)) {
