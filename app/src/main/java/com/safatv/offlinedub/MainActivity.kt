@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -155,7 +156,6 @@ private data class LiveMovieChannel(
 )
 
 private const val DEFAULT_MOVIES_M3U = "https://iptv-org.github.io/iptv/categories/movies.m3u"
-private const val FREE_CODECS_MOVIES_PAGE = "https://www.free-codecs.com/app/iptv-finder/playlist/?cat=movies"
 
 private fun readLiveMovieChannels(context: android.content.Context): List<LiveMovieChannel> {
     val raw = context.getSharedPreferences("safa_live_movies", android.content.Context.MODE_PRIVATE)
@@ -266,7 +266,7 @@ data class TvChannel(val name: String, val streamUrl: String, val logoUrl: Strin
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         window.statusBarColor = android.graphics.Color.rgb(16, 8, 33)
         window.navigationBarColor = android.graphics.Color.rgb(16, 8, 33)
         setContent { SafaTheme { SafaTvApp() } }
@@ -1187,7 +1187,15 @@ private fun SafaTvMainApp() {
                         offlineDub = offlineDub,
                         onOfflineDub = { offlineDub = it; if (it) geminiEnabled = false },
                         onlineDub = geminiEnabled,
-                        onOnlineDub = { geminiEnabled = it; if (it) offlineDub = false },
+                        onOnlineDub = { enabled ->
+                            if (enabled && !geminiConfigured) {
+                                status = "برای فعال‌سازی دوبله آنلاین، ابتدا اتصال Gemini را در تنظیمات تکمیل کنید."
+                                tab = true
+                            } else {
+                                geminiEnabled = enabled
+                                if (enabled) offlineDub = false
+                            }
+                        },
                         geminiStatus = geminiStatus,
                         showSubtitles = showSubtitles,
                         onToggleSubtitles = { showSubtitles = !showSubtitles },
@@ -1208,7 +1216,7 @@ private fun SafaTvMainApp() {
                                         .distinctBy { it.streamUrl }
                                     liveMovieChannels = merged
                                     writeLiveMovieChannels(context, merged)
-                                } catch (e: Exception) { status = "دریافت فهرست فیلم ناموفق بود: ${e.localizedMessage ?: "خطا"}" }
+                                } catch (e: Exception) { status = "اتصال به سرور فهرست فیلم ناموفق بود: ${e.localizedMessage ?: "خطا"}" }
                                 finally { loading = false }
                             }
                         },
@@ -1355,13 +1363,12 @@ private fun LiveMoviesPanel(
     onToggleRights: (LiveMovieChannel, Boolean) -> Unit,
     onPlay: (LiveMovieChannel) -> Unit
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var checking by remember { mutableStateOf("") }
     var health by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     val visible = channels.filter { query.isBlank() || it.name.contains(query, true) }
-    Column(Modifier.fillMaxSize().background(Color(0xFF062B38)).padding(8.dp)) {
+    Column(Modifier.fillMaxSize().background(Color(0xFF062B38)).padding(6.dp)) {
         if (playerFullscreen) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 PlayerSurface(player, Modifier.fillMaxSize())
@@ -1373,101 +1380,106 @@ private fun LiveMoviesPanel(
             }
         } else {
             androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
-            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                // Vertical layout: player on top, channel controls and list below.
-                Box(Modifier.weight(80f).fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(Color.Black)) {
-                    PlayerSurface(player, Modifier.fillMaxSize())
-                    IconButton(onClick = { onPlayerFullscreenChange(true) }, modifier = Modifier.align(Alignment.TopEnd).padding(5.dp).background(Color(0x66000000), CircleShape)) {
-                        Icon(Icons.Default.Fullscreen, contentDescription = "تمام‌صفحه", tint = Gold)
-                    }
-                    // Keep playback controls above the channel list to maximize list height.
-                    Row(Modifier.align(Alignment.TopStart).fillMaxWidth().padding(5.dp)
-                        .clip(RoundedCornerShape(8.dp)).background(Color(0xCC062B38)).padding(horizontal = 5.dp, vertical = 1.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Switch(checked = onlineDub, onCheckedChange = onOnlineDub, modifier = Modifier.height(22.dp))
-                            Text("دوبله آنلاین", color = Pale, fontSize = 9.sp)
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Switch(checked = offlineDub, onCheckedChange = onOfflineDub, modifier = Modifier.height(22.dp))
-                            Text("آفلاین", color = Pale, fontSize = 9.sp)
-                        }
-                        TextButton(onClick = onToggleSubtitles, contentPadding = PaddingValues(1.dp)) {
-                            Text(if (showSubtitles) "CC روشن" else "CC خاموش", color = Gold, fontSize = 9.sp)
-                        }
-                        IconButton(onClick = onSettings, modifier = Modifier.size(26.dp)) {
-                            Icon(Icons.Default.Settings, contentDescription = "تنظیمات", tint = Crystal, modifier = Modifier.size(17.dp))
-                        }
-                    }
-                    if (showSubtitles && caption.isNotBlank()) Text(caption, color = Color.White, textAlign = TextAlign.Center,
-                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp).background(Color(0xCC160A2B)).padding(7.dp))
-                    Text("پخش زنده داخل SAFA-TV", color = Muted, fontSize = 10.sp,
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp))
-                }
-                // Compact controls stay at the top so the channel list gets more vertical space.
-                Column(Modifier.weight(20f).fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xFF073541)).padding(6.dp)) {
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // Left pane: compact controls first, then the largest possible channel list.
+                    Column(Modifier.weight(30f).fillMaxHeight().clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF073541)).padding(5.dp)) {
+                        // Ultra-compact controls: no playlist/movie heading, preserving
+                        // vertical space for the channel list. The left pane remains 30%.
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("شبکه‌ها", color = Gold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                            TextButton(onClick = onBack, contentPadding = PaddingValues(1.dp)) {
-                                Text("بازگشت", color = Crystal, fontSize = 9.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = onBack, contentPadding = PaddingValues(0.dp),
+                                    modifier = Modifier.height(25.dp).width(23.dp)) {
+                                    Text("‹", color = Crystal, fontSize = 20.sp)
+                                }
+                                Switch(checked = onlineDub, onCheckedChange = onOnlineDub,
+                                    modifier = Modifier.height(19.dp).scale(.62f))
+                                Text("آنلاین", color = Pale, fontSize = 7.sp, maxLines = 1)
+                                Switch(checked = offlineDub, onCheckedChange = onOfflineDub,
+                                    modifier = Modifier.height(19.dp).scale(.62f))
+                                Text("آفلاین", color = Pale, fontSize = 7.sp, maxLines = 1)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = onToggleSubtitles,
+                                    contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(24.dp)) {
+                                    Text(if (showSubtitles) "CC ✓" else "CC", color = Gold, fontSize = 8.sp)
+                                }
+                                IconButton(onClick = onSettings, modifier = Modifier.size(23.dp)) {
+                                    Icon(Icons.Default.Settings, contentDescription = "تنظیمات", tint = Crystal,
+                                        modifier = Modifier.size(14.dp))
+                                }
                             }
                         }
-                        Text(if (onlineDub) geminiStatus else if (offlineDub) "دوبله آفلاین فعال" else "دوبله خاموش",
-                            color = Muted, fontSize = 7.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        TextButton(onClick = onImport, enabled = !importing,
+                            modifier = Modifier.fillMaxWidth().height(25.dp),
+                            contentPadding = PaddingValues(horizontal = 3.dp, vertical = 0.dp)) {
+                            Text(if (importing) "در حال اتصال و بروزرسانی…" else "اتصال به سرور و بروزرسانی شبکه‌ها",
+                                color = Crystal, fontSize = 8.sp, maxLines = 1)
+                        }
                         OutlinedTextField(value = query, onValueChange = { query = it },
-                            modifier = Modifier.fillMaxWidth().height(49.dp), singleLine = true,
-                            label = { Text("جست‌وجوی شبکه", fontSize = 9.sp) },
+                            modifier = Modifier.fillMaxWidth().height(39.dp), singleLine = true,
+                            placeholder = { Text("جست‌وجو", fontSize = 9.sp) },
                             textStyle = androidx.compose.ui.text.TextStyle(fontSize = 10.sp))
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Button(onClick = onImport, enabled = !importing, modifier = Modifier.fillMaxWidth().height(28.dp),
-                                contentPadding = PaddingValues(2.dp)) {
-                                Text(if (importing) "دریافت…" else "دریافت فهرست", fontSize = 8.sp)
-                            }
-                        }
-                        if (importStatus.isNotBlank()) Text(importStatus, color = Muted, fontSize = 7.sp,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${visible.size} از ${channels.size} شبکه · مجاز: ${channels.count { it.rightsApproved }}",
-                            color = Gold, fontSize = 8.sp)
-                    }
-                    Divider(color = Gold.copy(alpha = .45f))
-                    if (visible.isEmpty()) Text("شبکه‌ای پیدا نشد. فهرست فیلم را دریافت کنید.", color = Muted, fontSize = 10.sp, modifier = Modifier.padding(5.dp))
-                    LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        itemsIndexed(visible, key = { _, item -> item.streamUrl }) { _, item ->
-                            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(7.dp)).background(Color(0xFF0B5363)).padding(5.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (!item.logoUrl.isNullOrBlank()) AsyncImage(model = item.logoUrl, contentDescription = null,
-                                        modifier = Modifier.size(30.dp).clip(RoundedCornerShape(4.dp)), contentScale = ContentScale.Fit)
-                                    Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                                        Text(item.name, color = Pale, fontWeight = FontWeight.SemiBold, fontSize = 10.sp, maxLines = 2)
-                                        Text(if (item.rightsApproved) "مجوز تأیید شده" else "در انتظار تأیید مجوز",
-                                            color = if (item.rightsApproved) Color(0xFF7BE0A0) else Color(0xFFFFC46B), fontSize = 8.sp)
-                                    }
-                                }
-                                Text(health[item.streamUrl] ?: "بررسی‌نشده", color = Muted, fontSize = 8.sp, maxLines = 1)
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                    TextButton(enabled = checking != item.streamUrl, onClick = {
-                                        checking = item.streamUrl
-                                        scope.launch {
-                                            val result = withContext(Dispatchers.IO) { runCatching { checkLiveStream(item.streamUrl) }.getOrElse { "بررسی ناموفق" } }
-                                            health = health + (item.streamUrl to result); checking = ""
+                        if (importing || importStatus.contains("ناموفق") || importStatus.contains("خطا"))
+                            Text(importStatus, color = Muted, fontSize = 7.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                        Divider(color = Gold.copy(alpha = .35f))
+                        if (visible.isEmpty()) Text("شبکه‌ای پیدا نشد؛ اتصال و بروزرسانی را بزنید.", color = Muted, fontSize = 9.sp,
+                            modifier = Modifier.padding(5.dp))
+                        LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            itemsIndexed(visible, key = { _, item -> item.streamUrl }) { _, item ->
+                                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(7.dp))
+                                    .background(Color(0xFF0B5363)).padding(4.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (!item.logoUrl.isNullOrBlank()) AsyncImage(model = item.logoUrl, contentDescription = null,
+                                            modifier = Modifier.size(26.dp).clip(RoundedCornerShape(4.dp)), contentScale = ContentScale.Fit)
+                                        Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                                            Text(item.name, color = Pale, fontWeight = FontWeight.SemiBold, fontSize = 9.sp, maxLines = 2)
+                                            Text(if (item.rightsApproved) "مجوز تأیید شده" else "در انتظار تأیید مجوز",
+                                                color = if (item.rightsApproved) Color(0xFF7BE0A0) else Color(0xFFFFC46B), fontSize = 7.sp)
                                         }
-                                    }, contentPadding = PaddingValues(1.dp)) { Text(if (checking == item.streamUrl) "…" else "آزمایش", color = Crystal, fontSize = 8.sp) }
-                                    TextButton(enabled = item.rightsApproved, onClick = { onPlay(item) }, contentPadding = PaddingValues(1.dp)) {
-                                        Text("▶ پخش", color = if (item.rightsApproved) Gold else Muted, fontSize = 9.sp)
+                                        TextButton(enabled = item.rightsApproved, onClick = { onPlay(item) },
+                                            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)) {
+                                            Text("▶ پخش", color = if (item.rightsApproved) Gold else Muted, fontSize = 8.sp)
+                                        }
                                     }
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(checked = item.rightsApproved, onCheckedChange = { onToggleRights(item, it) }, modifier = Modifier.size(25.dp))
-                                    Text("تأیید مجوز", color = Muted, fontSize = 8.sp)
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(health[item.streamUrl] ?: "بررسی‌نشده", color = Muted, fontSize = 7.sp, maxLines = 1)
+                                        TextButton(enabled = checking != item.streamUrl, onClick = {
+                                            checking = item.streamUrl
+                                            scope.launch {
+                                                val result = withContext(Dispatchers.IO) { runCatching { checkLiveStream(item.streamUrl) }.getOrElse { "بررسی ناموفق" } }
+                                                health = health + (item.streamUrl to result); checking = ""
+                                            }
+                                        }, contentPadding = PaddingValues(0.dp)) { Text(if (checking == item.streamUrl) "…" else "آزمایش", color = Crystal, fontSize = 7.sp) }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Checkbox(checked = item.rightsApproved, onCheckedChange = { onToggleRights(item, it) },
+                                                modifier = Modifier.size(20.dp))
+                                            Text("مجوز", color = Muted, fontSize = 7.sp)
+                                        }
+                                    }
                                 }
                             }
                         }
+                    }
+                    // Right pane: exactly 70% of the available width; playback remains in ExoPlayer.
+                    Box(Modifier.weight(70f).fillMaxHeight().clip(RoundedCornerShape(10.dp))
+                        .background(Color.Black).border(1.dp, Color(0xFF5BE4E8), RoundedCornerShape(10.dp))) {
+                        PlayerSurface(player, Modifier.fillMaxSize())
+                        IconButton(onClick = { onPlayerFullscreenChange(true) },
+                            modifier = Modifier.align(Alignment.TopEnd).padding(5.dp).background(Color(0x66000000), CircleShape)) {
+                            Icon(Icons.Default.Fullscreen, contentDescription = "تمام‌صفحه", tint = Gold)
+                        }
+                        if (showSubtitles && caption.isNotBlank()) Text(caption, color = Color.White, textAlign = TextAlign.Center,
+                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp)
+                                .background(Color(0xCC160A2B)).padding(7.dp))
+                        Text("پخش فیلم داخل SAFA-TV", color = Muted, fontSize = 10.sp,
+                            modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp))
                     }
                 }
-            }
             }
         }
     }
