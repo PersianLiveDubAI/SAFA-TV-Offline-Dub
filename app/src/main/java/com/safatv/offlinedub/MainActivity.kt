@@ -91,7 +91,6 @@ private val DeepViolet = Color(0xFF063744)
 
 private data class SavedPlaylist(val name: String, val address: String)
 private data class MovieItem(val title: String, val uri: String, val category: String)
-private data class CatalogMovie(val id: Int, val title: String, val overview: String, val posterPath: String?, val releaseDate: String, val originalTitle: String = "")
 
 // Internet Archive: only items explicitly marked public domain or CC0.
 private fun archiveJson(url: String): JSONObject {
@@ -108,10 +107,10 @@ private fun archiveAllowed(license: String): Boolean {
     val l = license.lowercase(java.util.Locale.US).trim().trimEnd('/')
     return l == "http://creativecommons.org/publicdomain/zero/1.0" || l == "https://creativecommons.org/publicdomain/zero/1.0" || l == "http://creativecommons.org/publicdomain/mark/1.0" || l == "https://creativecommons.org/publicdomain/mark/1.0"
 }
-private fun archiveCatalog(category: String): List<Pair<String, String>> {
+private fun archiveCatalog(selectedYear: Int): List<Pair<String, String>> {
     // Only list entries explicitly tagged Public Domain Mark or CC0; years are
     // metadata filters, not proof of copyright status.
-    val query = "mediatype:movies AND collection:feature_films AND year:[1998 TO 2026] AND format:\"MPEG4\" AND (licenseurl:*publicdomain* OR licenseurl:*zero/1.0*)"
+    val query = "mediatype:movies AND year:$selectedYear AND (licenseurl:*publicdomain* OR licenseurl:*zero/1.0*)"
     val q = java.net.URLEncoder.encode(query, "UTF-8")
     val docs = archiveJson("https://archive.org/advancedsearch.php?q=$q&fl[]=identifier&fl[]=title&fl[]=licenseurl&fl[]=year&fl[]=format&sort[]=year%20desc&rows=5000&output=json").getJSONObject("response").getJSONArray("docs")
     return (0 until docs.length()).mapNotNull { i ->
@@ -137,77 +136,6 @@ private fun archiveVideo(id: String): String {
     val name = names.firstOrNull() ?: throw IllegalStateException("فایل MP4 عمومی موجود نیست")
     val path = name.split('/').joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
     return "https://archive.org/download/$id/$path"
-}
-
-// Resolve only an exact title and release-year match with an explicit public license.
-private fun findLicensedMovie(item: CatalogMovie, category: String): String {
-    val title = item.originalTitle.ifBlank { item.title }.trim()
-    val year = item.releaseDate.take(4)
-    require(title.isNotBlank() && year.matches(Regex("[0-9]{4}"))) { "مشخصات کافی برای تطبیق فیلم نیست" }
-    val escaped = title.replace("\\", " ").replace("\"", " ")
-    val query = "mediatype:movies AND title:\"$escaped\" AND year:$year AND licenseurl:*publicdomain*"
-    val q = java.net.URLEncoder.encode(query, "UTF-8")
-    val docs = archiveJson("https://archive.org/advancedsearch.php?q=$q&fl[]=identifier&fl[]=title&fl[]=year&fl[]=licenseurl&rows=30&output=json").getJSONObject("response").getJSONArray("docs")
-    for (i in 0 until docs.length()) {
-        val d = docs.optJSONObject(i) ?: continue
-        val id = d.optString("identifier")
-        if (!id.matches(Regex("[A-Za-z0-9_.-]+")) || !archiveAllowed(d.optString("licenseurl"))) continue
-        if (!d.optString("title").trim().equals(title, ignoreCase = true) || d.optString("year").take(4) != year) continue
-        return archiveVideo(id)
-    }
-    throw IllegalStateException("نسخه عمومی با نام و سال یکسان پیدا نشد؛ لینک مجاز را دستی اضافه کنید.")
-}
-
-private fun fetchTmdbCatalog(apiKey: String, category: String, selectedYear: Int): List<CatalogMovie> {
-    val endpoint: String
-    val params: String
-    val from = "%04d-01-01".format(selectedYear)
-    val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
-    val to = if (selectedYear == java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)) today else "%04d-12-31".format(selectedYear)
-    when (category) {
-        "فیلم خارجی" -> {
-            endpoint = "discover/movie"
-            params = "language=fa-IR&sort_by=primary_release_date.desc&primary_release_date.gte=$from&primary_release_date.lte=$to&include_adult=false&without_original_language=fa"
-        }
-        "فیلم ایرانی" -> {
-            endpoint = "discover/movie"
-            params = "language=fa-IR&sort_by=primary_release_date.desc&primary_release_date.gte=$from&primary_release_date.lte=$to&include_adult=false&with_original_language=fa&with_origin_country=IR"
-        }
-        else -> {
-            endpoint = "discover/tv"
-            params = "language=fa-IR&sort_by=first_air_date.desc&first_air_date.gte=$from&first_air_date.lte=$to&include_adult=false&with_original_language=fa&with_origin_country=IR"
-        }
-    }
-    val encodedKey = java.net.URLEncoder.encode(apiKey, "UTF-8")
-    val output = mutableListOf<CatalogMovie>()
-    // Fetch up to five pages (100 titles) for the selected year.
-    for (page in 1..5) {
-        val url = URL("https://api.themoviedb.org/3/$endpoint?$params&page=$page&api_key=$encodedKey")
-        val connection = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"; connectTimeout = 15000; readTimeout = 20000
-            setRequestProperty("Accept", "application/json")
-        }
-        try {
-            val code = connection.responseCode
-            val body = (if (code in 200..299) connection.inputStream else connection.errorStream).bufferedReader().use { it.readText() }
-            if (code !in 200..299) throw IllegalStateException("TMDB HTTP $code: ${JSONObject(body).optString("status_message", "خطا در دریافت فهرست")}")
-            val root = JSONObject(body)
-            val results = root.optJSONArray("results") ?: JSONArray()
-            for (i in 0 until results.length()) {
-                val item = results.optJSONObject(i) ?: continue
-                val isTv = endpoint.endsWith("tv")
-                val name = item.optString(if (isTv) "name" else "title").ifBlank { item.optString(if (isTv) "original_name" else "original_title") }
-                if (name.isNotBlank()) output.add(CatalogMovie(
-                    item.optInt("id"), name, item.optString("overview"),
-                    item.optString("poster_path").takeIf { it.isNotBlank() && it != "null" },
-                    item.optString(if (isTv) "first_air_date" else "release_date"),
-                    item.optString(if (isTv) "original_name" else "original_title")
-                ))
-            }
-            if (page >= root.optInt("total_pages", 1).coerceAtMost(5) || results.length() == 0) break
-        } finally { connection.disconnect() }
-    }
-    return output
 }
 
 private fun readSavedMovies(context: android.content.Context): List<MovieItem> {
@@ -1274,117 +1202,33 @@ private fun MoviesPanel(
     onToggleSubtitles: () -> Unit
 ) {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("safa_movies", android.content.Context.MODE_PRIVATE) }
-    var apiKey by remember { mutableStateOf(prefs.getString("tmdb_api_key", "") ?: "") }
-    var catalog by remember { mutableStateOf<List<CatalogMovie>>(emptyList()) }
-    var refreshing by remember { mutableStateOf(false) }
-    var catalogMessage by remember { mutableStateOf("برای دریافت فهرست به‌روز، کلید TMDB را وارد و ذخیره کنید.") }
     val scope = rememberCoroutineScope()
     var archive by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    var archiveStatus by remember { mutableStateOf("در حال دریافت فیلم‌های آزاد…") }
+    var archiveStatus by remember { mutableStateOf("در حال دریافت آرشیو آنلاین…") }
     var archiveBusy by remember { mutableStateOf(false) }
     var category by remember { mutableStateOf("فیلم خارجی") }
     var selectedYear by remember { mutableStateOf(2026) }
     var yearMenuExpanded by remember { mutableStateOf(false) }
-    fun loadArchive() {
-        archiveBusy = true
-        archiveStatus = "در حال دریافت…"
-        scope.launch {
-            try {
-                archive = withContext(Dispatchers.IO) { archiveCatalog(category) }
-                archiveStatus = if (archive.isEmpty()) "فیلم MP4 با مجوز عمومی پیدا نشد." else "${archive.size} نتیجه دارای MP4 و مجوز عمومی؛ سقف دریافت ۵۰۰۰ عنوان. فایل هنگام پخش دوباره بررسی می‌شود."
-            } catch (e: Exception) { archiveStatus = "خطای اتصال به Internet Archive؛ دوباره تلاش کنید." }
-            finally { archiveBusy = false }
-        }
-    }
-    LaunchedEffect(category) { archive = emptyList(); loadArchive() }
     var title by remember { mutableStateOf("") }
     var streamUrl by remember { mutableStateOf("") }
     var search by remember { mutableStateOf("") }
     var showAdd by remember { mutableStateOf(false) }
-    var providerItem by remember { mutableStateOf<CatalogMovie?>(null) }
-    var providerRegion by remember { mutableStateOf("IR") }
-    var providerNames by remember { mutableStateOf("") }
-    var providerLink by remember { mutableStateOf("") }
-    var providerLoading by remember { mutableStateOf(false) }
-    val selectedProvider = providerItem
-    if (selectedProvider != null) {
-        AlertDialog(onDismissRequest = { providerItem = null }, title = { Text("راه‌های تماشای قانونی") },
-            text = { Column {
-                Text(selectedProvider.title)
-                OutlinedTextField(value = providerRegion, onValueChange = { providerRegion = it.uppercase(java.util.Locale.US).filter { c -> c in 'A'..'Z' }.take(2) }, label = { Text("کد کشور (IR, US, DE)") }, singleLine = true)
-                TextButton(enabled = providerRegion.length == 2 && !providerLoading && apiKey.isNotBlank(), onClick = {
-                    val item = selectedProvider; val region = providerRegion; val kind = if (category == "سریال ایرانی") "tv" else "movie"
-                    providerLoading = true; providerLink = ""; providerNames = "در حال دریافت…"
-                    scope.launch {
-                        try {
-                            val data = withContext(Dispatchers.IO) { archiveJson("https://api.themoviedb.org/3/$kind/${item.id}/watch/providers?api_key=" + java.net.URLEncoder.encode(apiKey.trim(), "UTF-8")) }
-                            val result = data.optJSONObject("results")?.optJSONObject(region)
-                            val names = mutableListOf<String>()
-                            for (type in listOf("flatrate", "free", "ads", "rent", "buy")) {
-                                val arr = result?.optJSONArray(type) ?: continue
-                                for (i in 0 until arr.length()) arr.optJSONObject(i)?.optString("provider_name")?.takeIf { it.isNotBlank() }?.let { names.add(it) }
-                            }
-                            providerNames = if (names.isEmpty()) "برای این کشور ارائه‌دهنده‌ای ثبت نشده است." else names.distinct().joinToString("، ")
-                            providerLink = result?.optString("link", "") ?: ""
-                        } catch (e: Exception) { providerNames = "خطا در دریافت؛ کلید و اتصال را بررسی کنید." }
-                        finally { providerLoading = false }
-                    }
-                }) { Text("دریافت منابع") }
-                Text(providerNames); Text("داده‌های تماشا: JustWatch")
-            } }, confirmButton = { TextButton(enabled = providerLink.startsWith("https://"), onClick = {
-                runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(providerLink))) }
-            }) { Text("باز کردن صفحه تماشا") } }, dismissButton = { TextButton(onClick = { providerItem = null }) { Text("بستن") } })
-    }
-
-    val filtered = movies.filter { (search.isBlank() || it.title.contains(search, true)) && it.category == category }
-    val catalogFiltered = catalog.filter { search.isBlank() || it.title.contains(search, true) }
-    fun refreshCatalog() {
-        if (apiKey.isBlank()) { catalogMessage = "ابتدا کلید TMDB را وارد و ذخیره کنید."; return }
-        refreshing = true
-        catalogMessage = "در حال دریافت فهرست به‌روز..."
+    fun loadArchive() {
+        archiveBusy = true
+        archiveStatus = "در حال دریافت فهرست منابع ویدئویی مجاز…"
         scope.launch {
             try {
-                val result = withContext(Dispatchers.IO) { fetchTmdbCatalog(apiKey.trim(), category, selectedYear) }
-                catalog = result
-                catalogMessage = if (result.isEmpty()) "برای این بازه عنوانی پیدا نشد؛ دوباره بروزرسانی کنید." else "${result.size} عنوان از TMDB دریافت شد؛ TMDB فقط اطلاعات و پوستر می‌دهد و لینک پخش باید مجاز باشد."
-            } catch (e: Exception) {
-                catalogMessage = "خطا در دریافت فهرست: ${e.localizedMessage ?: "اتصال یا کلید API را بررسی کنید."}"
-            } finally { refreshing = false }
+                archive = withContext(Dispatchers.IO) { archiveCatalog(selectedYear) }
+                archiveStatus = if (archive.isEmpty()) "برای این سال، ویدئوی MP4 با مجوز عمومی/CC0 پیدا نشد." else "${archive.size} عنوان از Internet Archive؛ برای هر عنوان لینک ویدئوی واقعی هنگام پخش بررسی می‌شود."
+            } catch (e: Exception) { archiveStatus = "اتصال به Internet Archive ناموفق بود؛ دوباره تلاش کنید." }
+            finally { archiveBusy = false }
         }
     }
-    LaunchedEffect(category, apiKey, selectedYear) { catalog = emptyList(); refreshCatalog() }
+    LaunchedEffect(category, selectedYear) { archive = emptyList(); loadArchive() }
+    val filtered = movies.filter { (search.isBlank() || it.title.contains(search, true)) && it.category == category }
+    val archiveFiltered = archive.filter { search.isBlank() || it.first.contains(search, true) }
     // The full-player system-bar handling above also applies while the movie player is expanded.
     Column(Modifier.fillMaxSize().background(Color(0xFF062B38)).padding(horizontal = 0.dp, vertical = 0.dp)) {
-        var showMovieSettings by remember { mutableStateOf(false) }
-        if (showMovieSettings) {
-            AlertDialog(onDismissRequest = { showMovieSettings = false },
-                title = { Text("تنظیمات صفحه فیلم") },
-                text = {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-        Button(onClick = { refreshCatalog() }, enabled = !refreshing) { Text("بروزرسانی TMDB") }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, modifier = Modifier.weight(1.2f), singleLine = true, label = { Text("کلید TMDB API v3") })
-            Button(onClick = { prefs.edit().putString("tmdb_api_key", apiKey.trim()).apply(); catalogMessage = "کلید ذخیره شد؛ برای دریافت فهرست بروزرسانی را بزنید." }, enabled = apiKey.isNotBlank()) { Text("ذخیره کلید") }
-            OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.weight(1f), singleLine = true, label = { Text("جست‌وجو") })
-        }
-        Text(catalogMessage, color = Muted, fontSize = 11.sp)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = onPickMovie) { Text("افزودن فایل فیلم") }
-            OutlinedButton(onClick = { showAdd = !showAdd }) { Text("افزودن لینک پخش مجاز") }
-        }
-        if (showAdd) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(value = title, onValueChange = { title = it }, modifier = Modifier.weight(0.8f), singleLine = true, label = { Text("نام فیلم") })
-                OutlinedTextField(value = streamUrl, onValueChange = { streamUrl = it }, modifier = Modifier.weight(1.7f), singleLine = true, label = { Text("لینک مستقیم MP4 / M3U8") })
-                Button(onClick = { if ((streamUrl.startsWith("https://") || streamUrl.startsWith("http://")) && title.isNotBlank()) { onAddMovie(title.trim(), streamUrl.trim(), category); title = ""; streamUrl = ""; showAdd = false } }) { Text("ذخیره") }
-            }
-        }
-
-                    }
-                },
-                confirmButton = { TextButton(onClick = { showMovieSettings = false }) { Text("بستن") } })
-        }
         androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
         if (playerFullscreen) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -1399,10 +1243,6 @@ private fun MoviesPanel(
             Column(Modifier.weight(20f).fillMaxHeight().verticalScroll(rememberScrollState())) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(onClick = onBack, contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp), modifier = Modifier.height(28.dp)) { Text("بازگشت", fontSize = 9.sp) }
-                    TextButton(onClick = { showMovieSettings = true }, contentPadding = PaddingValues(horizontal = 3.dp, vertical = 0.dp)) {
-                        Icon(Icons.Default.Settings, "تنظیمات", tint = Gold, modifier = Modifier.size(14.dp))
-                        Text("تنظیمات", color = Gold, fontSize = 9.sp)
-                    }
                     TextButton(onClick = { loadArchive() }, enabled = !archiveBusy, contentPadding = PaddingValues(horizontal = 3.dp, vertical = 0.dp)) {
                         Icon(Icons.Default.Refresh, "بروزرسانی", tint = Gold, modifier = Modifier.size(14.dp))
                         Text("بروزرسانی آرشیو", color = Gold, fontSize = 9.sp)
@@ -1437,32 +1277,15 @@ private fun MoviesPanel(
                         }
                     }
                 }
-                if (catalogFiltered.isEmpty()) Text("فهرست آنلاین هنوز دریافت نشده است. کلید را ذخیره و بروزرسانی را بزنید.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
-                catalogFiltered.forEach { item ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF0B5363)).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        AsyncImage(model = item.posterPath?.let { "https://image.tmdb.org/t/p/w185$it" }, contentDescription = item.title, modifier = Modifier.width(54.dp).height(78.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Crop)
-                        Column(Modifier.weight(1f).padding(horizontal = 7.dp)) {
-                            Text(item.title, color = Pale, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(item.releaseDate, color = Gold, fontSize = 10.sp)
-                            Text(item.overview.ifBlank { "توضیحی ثبت نشده است." }, color = Muted, fontSize = 10.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                            TextButton(enabled = !archiveBusy, onClick = {
-                                archiveBusy = true
-                                archiveStatus = "در حال یافتن نسخه مجاز…"
-                                val selectedCategory = category
-                                scope.launch {
-                                    try {
-                                        val uri = withContext(Dispatchers.IO) { findLicensedMovie(item, selectedCategory) }
-                                        onPlayMovie(MovieItem(item.title, uri, selectedCategory))
-                                        archiveStatus = "لینک به پخش‌کننده ارسال شد."
-                                    } catch (e: Exception) { archiveStatus = e.localizedMessage ?: "خطا در دریافت لینک" }
-                                    finally { archiveBusy = false }
-                                }
-                            }) { Text("پخش داخل برنامه", color = Gold, fontSize = 11.sp) }
-                            if (archiveBusy || archiveStatus.startsWith("نسخه عمومی")) Text(archiveStatus, color = Muted, fontSize = 10.sp)
-                            TextButton(onClick = { providerNames = ""; providerLink = ""; providerItem = item }) { Text("منابع تماشا", color = Gold, fontSize = 10.sp) }
-                            TextButton(onClick = { title = item.title; showAdd = true }) { Text("افزودن لینک پخش", color = Gold, fontSize = 10.sp) }
-                        }
-                    }
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("جست‌وجو در آرشیو") }
+                )
+                OutlinedButton(onClick = onPickMovie, modifier = Modifier.fillMaxWidth()) {
+                    Text("افزودن فایل فیلم از گوشی")
                 }
                 if (category == "فیلم خارجی" && (search.isBlank() || "Singularity".contains(search, true))) {
                     Text("Singularity (2026) · فیلم کوتاه آزاد", color = Gold, fontWeight = FontWeight.Bold)
@@ -1479,10 +1302,10 @@ private fun MoviesPanel(
                         onPlayMovie(MovieItem("Sprite Fright", "https://upload.wikimedia.org/wikipedia/commons/7/76/Sprite_Fright_-_Blender_Open_Movie-full_movie.webm", category))
                     }) { Text("پخش داخل برنامه", color = Gold) }
                 }
-                Text("آرشیو تا ۵۰۰۰ فیلم خارجی · ۱۹۹۸ تا ۲۰۲۶ · Internet Archive", color = Gold, fontWeight = FontWeight.Bold)
-                Text("پوستر و منبع هر عنوان از Internet Archive؛ فقط رکوردهای دارای MPEG4 و مجوز CC0 / Public Domain فهرست می‌شوند. لینک منبع کنار هر فیلم است.", color = Muted, fontSize = 8.sp)
+                Text("آرشیو آنلاین قابل پخش · Internet Archive", color = Gold, fontWeight = FontWeight.Bold)
+                Text("فقط ویدئوهای دارای فایل MP4 و مجوز ثبت‌شدهٔ Public Domain یا CC0 نمایش داده می‌شوند؛ با زدن پخش، فایل واقعی مستقیماً در پلیر SAFA TV باز می‌شود.", color = Muted, fontSize = 8.sp)
                 Text(archiveStatus, color = Muted, fontSize = 11.sp)
-                archive.forEach { (name, id) ->
+                archiveFiltered.forEach { (name, id) ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF0B5363)).padding(5.dp), verticalAlignment = Alignment.CenterVertically) {
                         AsyncImage(
                             model = "https://archive.org/services/img/$id",
