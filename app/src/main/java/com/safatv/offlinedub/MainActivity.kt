@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -1423,10 +1424,10 @@ private fun LiveMoviesPanel(
                                 color = Crystal, fontSize = 8.sp, maxLines = 1)
                         }
                         OutlinedTextField(value = query, onValueChange = { query = it },
-                            modifier = Modifier.fillMaxWidth().height(29.dp), singleLine = true,
+                            modifier = Modifier.fillMaxWidth().height(24.dp), singleLine = true,
                             shape = RoundedCornerShape(5.dp),
-                            placeholder = { Text("جست‌وجو", fontSize = 6.sp) },
-                            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 7.sp))
+                            placeholder = { Text("جست‌وجو", fontSize = 7.sp) },
+                            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 8.sp))
                         if (importing || importStatus.contains("ناموفق") || importStatus.contains("خطا"))
                             Text(importStatus, color = Muted, fontSize = 7.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
@@ -1439,31 +1440,31 @@ private fun LiveMoviesPanel(
                                     .background(Color(0xFF0B5363)).padding(4.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         if (!item.logoUrl.isNullOrBlank()) AsyncImage(model = item.logoUrl, contentDescription = null,
-                                            modifier = Modifier.size(50.dp).clip(RoundedCornerShape(4.dp)), contentScale = ContentScale.Fit)
+                                            modifier = Modifier.size(64.dp).clip(RoundedCornerShape(4.dp)), contentScale = ContentScale.Fit)
                                         Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                                            Text(item.name, color = Pale, fontWeight = FontWeight.SemiBold, fontSize = 8.sp, maxLines = 2)
+                                            Text(item.name, color = Pale, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 2)
                                             Text(if (item.rightsApproved) "مجوز تأیید شده" else "در انتظار تأیید مجوز",
-                                                color = if (item.rightsApproved) Color(0xFF7BE0A0) else Color(0xFFFFC46B), fontSize = 7.sp)
+                                                color = if (item.rightsApproved) Color(0xFF7BE0A0) else Color(0xFFFFC46B), fontSize = 9.sp)
                                         }
                                         TextButton(enabled = item.rightsApproved, onClick = { onPlay(item) },
                                             contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)) {
-                                            Text("▶ پخش", color = if (item.rightsApproved) Gold else Muted, fontSize = 8.sp)
+                                            Text("▶ پخش", color = if (item.rightsApproved) Gold else Muted, fontSize = 10.sp)
                                         }
                                     }
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text(health[item.streamUrl] ?: "بررسی‌نشده", color = Muted, fontSize = 7.sp, maxLines = 1)
+                                        Text(health[item.streamUrl] ?: "بررسی‌نشده", color = Muted, fontSize = 9.sp, maxLines = 1)
                                         TextButton(enabled = checking != item.streamUrl, onClick = {
                                             checking = item.streamUrl
                                             scope.launch {
                                                 val result = withContext(Dispatchers.IO) { runCatching { checkLiveStream(item.streamUrl) }.getOrElse { "بررسی ناموفق" } }
                                                 health = health + (item.streamUrl to result); checking = ""
                                             }
-                                        }, contentPadding = PaddingValues(0.dp)) { Text(if (checking == item.streamUrl) "…" else "آزمایش", color = Crystal, fontSize = 7.sp) }
+                                        }, contentPadding = PaddingValues(0.dp)) { Text(if (checking == item.streamUrl) "…" else "آزمایش", color = Crystal, fontSize = 9.sp) }
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Checkbox(checked = item.rightsApproved, onCheckedChange = { onToggleRights(item, it) },
                                                 modifier = Modifier.size(20.dp))
-                                            Text("مجوز", color = Muted, fontSize = 7.sp)
+                                            Text("مجوز", color = Muted, fontSize = 9.sp)
                                         }
                                     }
                                 }
@@ -1480,41 +1481,39 @@ private fun LiveMoviesPanel(
                             color = Color.White,
                             fontSize = 9.sp,
                             modifier = Modifier.align(Alignment.TopStart).padding(7.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(Color(0xAA062B38))
-                                .padding(horizontal = 7.dp, vertical = 4.dp)
                         )
-                        // Invisible tap zones: left adjusts display brightness, right adjusts volume.
+                        // Visible touch sliders: brightness on the left, volume on the right.
                         var brightness by remember { mutableFloatStateOf(0.5f) }
                         var volume by remember { mutableFloatStateOf(player.volume) }
-                        Row(Modifier.fillMaxSize()) {
-                            Box(Modifier.weight(1f).fillMaxHeight().pointerInput(Unit) {
-                                detectTapGestures(onTap = {
-                                    brightness = (brightness + 0.1f).coerceIn(0.1f, 1f)
+                        Column(Modifier.align(Alignment.CenterStart).padding(start = 5.dp)
+                            .background(Color(0x66062B38), RoundedCornerShape(10.dp)).padding(3.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Default.Brightness6, contentDescription = "نور صفحه", tint = Gold, modifier = Modifier.size(17.dp))
+                            Box(Modifier.width(38.dp).height(142.dp), contentAlignment = Alignment.Center) {
+                                Slider(value = brightness, onValueChange = { value ->
+                                    brightness = value
                                     (context as? Activity)?.window?.let { window ->
                                         val attrs = window.attributes
-                                        attrs.screenBrightness = brightness
+                                        attrs.screenBrightness = value
                                         window.attributes = attrs
                                     }
-                                }, onDoubleTap = {
-                                    brightness = (brightness - 0.1f).coerceIn(0.1f, 1f)
-                                    (context as? Activity)?.window?.let { window ->
-                                        val attrs = window.attributes
-                                        attrs.screenBrightness = brightness
-                                        window.attributes = attrs
-                                    }
-                                })
-                            })
-                            Spacer(Modifier.weight(3f).fillMaxHeight())
-                            Box(Modifier.weight(1f).fillMaxHeight().pointerInput(Unit) {
-                                detectTapGestures(onTap = {
-                                    volume = (volume + 0.1f).coerceIn(0f, 1f)
-                                    player.volume = volume
-                                }, onDoubleTap = {
-                                    volume = (volume - 0.1f).coerceIn(0f, 1f)
-                                    player.volume = volume
-                                })
-                            })
+                                }, modifier = Modifier.width(128.dp).height(30.dp).rotate(270f))
+                            }
+                        }
+                        Column(Modifier.align(Alignment.CenterEnd).padding(end = 5.dp)
+                            .background(Color(0x66062B38), RoundedCornerShape(10.dp)).padding(3.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Default.VolumeUp, contentDescription = "صدا", tint = Gold, modifier = Modifier.size(17.dp))
+                            Box(Modifier.width(38.dp).height(142.dp), contentAlignment = Alignment.Center) {
+                                Slider(value = volume, onValueChange = { value -> volume = value; player.volume = value },
+                                    modifier = Modifier.width(128.dp).height(30.dp).rotate(270f))
+                            }
+                        }
+                        IconButton(onClick = { onPlayerFullscreenChange(true) },
+                            modifier = Modifier.align(Alignment.TopEnd).padding(5.dp)
+                                .background(Color(0x66062B38), CircleShape).size(34.dp)) {
+                            Icon(Icons.Default.Fullscreen, contentDescription = "بزرگ‌نمایی پنجره پخش", tint = Gold,
+                                modifier = Modifier.size(23.dp))
                         }
                         // Quality and bitrate controls live in one SAFA-TV badge at the lower-left.
                         var playerSettingsMenu by remember { mutableStateOf(false) }
