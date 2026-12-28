@@ -15,6 +15,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
@@ -1182,6 +1183,7 @@ private fun SafaTvMainApp() {
                 } else if (liveMoviesTab) {
                     LiveMoviesPanel(
                         player = player,
+                        estimatedBitrate = estimatedBitrate,
                         playerFullscreen = full,
                         onPlayerFullscreenChange = { full = it },
                         offlineDub = offlineDub,
@@ -1344,6 +1346,7 @@ private fun VideoQualityControl(
 @Composable
 private fun LiveMoviesPanel(
     player: ExoPlayer,
+    estimatedBitrate: Long,
     playerFullscreen: Boolean,
     onPlayerFullscreenChange: (Boolean) -> Unit,
     offlineDub: Boolean,
@@ -1364,6 +1367,7 @@ private fun LiveMoviesPanel(
     onPlay: (LiveMovieChannel) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var query by remember { mutableStateOf("") }
     var checking by remember { mutableStateOf("") }
     var health by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -1381,8 +1385,8 @@ private fun LiveMoviesPanel(
         } else {
             androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    // Left pane: compact controls first, then the largest possible channel list.
-                    Column(Modifier.weight(30f).fillMaxHeight().clip(RoundedCornerShape(10.dp))
+                    // Left pane: 20% of the screen; playback receives the remaining 80%.
+                    Column(Modifier.weight(20f).fillMaxHeight().clip(RoundedCornerShape(10.dp))
                         .background(Color(0xFF073541)).padding(5.dp)) {
                         // Ultra-compact controls: no playlist/movie heading, preserving
                         // vertical space for the channel list. The left pane remains 30%.
@@ -1419,9 +1423,10 @@ private fun LiveMoviesPanel(
                                 color = Crystal, fontSize = 8.sp, maxLines = 1)
                         }
                         OutlinedTextField(value = query, onValueChange = { query = it },
-                            modifier = Modifier.fillMaxWidth().height(39.dp), singleLine = true,
-                            placeholder = { Text("جست‌وجو", fontSize = 9.sp) },
-                            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 10.sp))
+                            modifier = Modifier.fillMaxWidth().height(29.dp), singleLine = true,
+                            shape = RoundedCornerShape(5.dp),
+                            placeholder = { Text("جست‌وجو", fontSize = 6.sp) },
+                            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 7.sp))
                         if (importing || importStatus.contains("ناموفق") || importStatus.contains("خطا"))
                             Text(importStatus, color = Muted, fontSize = 7.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
@@ -1434,9 +1439,9 @@ private fun LiveMoviesPanel(
                                     .background(Color(0xFF0B5363)).padding(4.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         if (!item.logoUrl.isNullOrBlank()) AsyncImage(model = item.logoUrl, contentDescription = null,
-                                            modifier = Modifier.size(26.dp).clip(RoundedCornerShape(4.dp)), contentScale = ContentScale.Fit)
+                                            modifier = Modifier.size(50.dp).clip(RoundedCornerShape(4.dp)), contentScale = ContentScale.Fit)
                                         Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                                            Text(item.name, color = Pale, fontWeight = FontWeight.SemiBold, fontSize = 9.sp, maxLines = 2)
+                                            Text(item.name, color = Pale, fontWeight = FontWeight.SemiBold, fontSize = 8.sp, maxLines = 2)
                                             Text(if (item.rightsApproved) "مجوز تأیید شده" else "در انتظار تأیید مجوز",
                                                 color = if (item.rightsApproved) Color(0xFF7BE0A0) else Color(0xFFFFC46B), fontSize = 7.sp)
                                         }
@@ -1465,19 +1470,102 @@ private fun LiveMoviesPanel(
                             }
                         }
                     }
-                    // Right pane: exactly 70% of the available width; playback remains in ExoPlayer.
-                    Box(Modifier.weight(70f).fillMaxHeight().clip(RoundedCornerShape(10.dp))
+                    // Right pane: exactly 80% of the available width; playback remains in ExoPlayer.
+                    Box(Modifier.weight(80f).fillMaxHeight().clip(RoundedCornerShape(10.dp))
                         .background(Color.Black).border(1.dp, Color(0xFF5BE4E8), RoundedCornerShape(10.dp))) {
                         PlayerSurface(player, Modifier.fillMaxSize())
-                        IconButton(onClick = { onPlayerFullscreenChange(true) },
-                            modifier = Modifier.align(Alignment.TopEnd).padding(5.dp).background(Color(0x66000000), CircleShape)) {
-                            Icon(Icons.Default.Fullscreen, contentDescription = "تمام‌صفحه", tint = Gold)
+                        // Live stream bitrate indicator, pinned to the upper-left corner.
+                        Text(
+                            text = "سرعت لود: ${if (estimatedBitrate > 0) "${(estimatedBitrate / 1000L).coerceAtLeast(1)} kb/s" else "-- kb/s"}",
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            modifier = Modifier.align(Alignment.TopStart).padding(7.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(Color(0xAA062B38))
+                                .padding(horizontal = 7.dp, vertical = 4.dp)
+                        )
+                        // Invisible tap zones: left adjusts display brightness, right adjusts volume.
+                        var brightness by remember { mutableFloatStateOf(0.5f) }
+                        var volume by remember { mutableFloatStateOf(player.volume) }
+                        Row(Modifier.fillMaxSize()) {
+                            Box(Modifier.weight(1f).fillMaxHeight().pointerInput(Unit) {
+                                detectTapGestures(onTap = {
+                                    brightness = (brightness + 0.1f).coerceIn(0.1f, 1f)
+                                    (context as? Activity)?.window?.let { window ->
+                                        val attrs = window.attributes
+                                        attrs.screenBrightness = brightness
+                                        window.attributes = attrs
+                                    }
+                                }, onDoubleTap = {
+                                    brightness = (brightness - 0.1f).coerceIn(0.1f, 1f)
+                                    (context as? Activity)?.window?.let { window ->
+                                        val attrs = window.attributes
+                                        attrs.screenBrightness = brightness
+                                        window.attributes = attrs
+                                    }
+                                })
+                            })
+                            Spacer(Modifier.weight(3f).fillMaxHeight())
+                            Box(Modifier.weight(1f).fillMaxHeight().pointerInput(Unit) {
+                                detectTapGestures(onTap = {
+                                    volume = (volume + 0.1f).coerceIn(0f, 1f)
+                                    player.volume = volume
+                                }, onDoubleTap = {
+                                    volume = (volume - 0.1f).coerceIn(0f, 1f)
+                                    player.volume = volume
+                                })
+                            })
                         }
+                        // Quality and bitrate controls live in one SAFA-TV badge at the lower-left.
+                        var playerSettingsMenu by remember { mutableStateOf(false) }
+                        var resolutionMenu by remember { mutableStateOf(false) }
+                        var bitrateMenu by remember { mutableStateOf(false) }
+                        var selectedResolution by remember { mutableStateOf("خودکار") }
+                        var selectedBitrate by remember { mutableStateOf("خودکار") }
                         if (showSubtitles && caption.isNotBlank()) Text(caption, color = Color.White, textAlign = TextAlign.Center,
                             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp)
                                 .background(Color(0xCC160A2B)).padding(7.dp))
-                        Text("پخش فیلم داخل SAFA-TV", color = Muted, fontSize = 10.sp,
-                            modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp))
+                        Box(Modifier.align(Alignment.BottomStart).padding(8.dp)) {
+                            TextButton(
+                                onClick = { playerSettingsMenu = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.background(Color(0xDD062B38), RoundedCornerShape(7.dp))
+                            ) {
+                                Text("SAFA-TV  ⚙", color = Gold, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                            DropdownMenu(expanded = playerSettingsMenu, onDismissRequest = { playerSettingsMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("کیفیت تصویر: $selectedResolution") },
+                                    onClick = { playerSettingsMenu = false; resolutionMenu = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("وضوح / بیت‌ریت: $selectedBitrate") },
+                                    onClick = { playerSettingsMenu = false; bitrateMenu = true }
+                                )
+                            }
+                            DropdownMenu(expanded = resolutionMenu, onDismissRequest = { resolutionMenu = false }) {
+                                listOf("خودکار", "1080p", "750p", "340p").forEach { q ->
+                                    DropdownMenuItem(text = { Text(q) }, onClick = {
+                                        selectedResolution = q
+                                        val h = when (q) { "1080p" -> 1080; "750p" -> 750; "340p" -> 340; else -> Int.MAX_VALUE }
+                                        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                            .setMaxVideoSize(Int.MAX_VALUE, h).build()
+                                        resolutionMenu = false
+                                    })
+                                }
+                            }
+                            DropdownMenu(expanded = bitrateMenu, onDismissRequest = { bitrateMenu = false }) {
+                                listOf("خودکار", "8 Mbps", "4 Mbps", "1 Mbps").forEach { b ->
+                                    DropdownMenuItem(text = { Text(b) }, onClick = {
+                                        selectedBitrate = b
+                                        val rate = when (b) { "8 Mbps" -> 8_000_000; "4 Mbps" -> 4_000_000; "1 Mbps" -> 1_000_000; else -> Int.MAX_VALUE }
+                                        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                            .setMaxVideoBitrate(rate).build()
+                                        bitrateMenu = false
+                                    })
+                                }
+                            }
+                        }
                     }
                 }
             }
