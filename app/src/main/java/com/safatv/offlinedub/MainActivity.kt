@@ -1192,6 +1192,7 @@ private fun SafaTvMainApp() {
                         showSubtitles = showSubtitles,
                         onToggleSubtitles = { showSubtitles = !showSubtitles },
                         caption = geminiCaption,
+                        channels = liveMovieChannels,
                         onBack = { liveMoviesTab = false },
                         onSettings = { tab = true },
                         importStatus = status,
