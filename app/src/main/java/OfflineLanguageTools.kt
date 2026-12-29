@@ -1,6 +1,7 @@
 package com.safatv.offlinedub
 
 import android.content.Context
+import android.app.ActivityManager
 import android.os.Handler
 import android.os.SystemClock
 import android.os.Looper
@@ -87,6 +88,7 @@ private val OfflineGold = androidx.compose.ui.graphics.Color(0xFFFFD76A)
 private val OfflineSoft = androidx.compose.ui.graphics.Color(0xFFFFF4D6)
 private const val SAMPLE_RATE = 16000
 private const val WHISPER_DIR = "safa-whisper-base-multilingual"
+private const val WHISPER_SMALL_ARCHIVE = "sherpa-onnx-whisper-small.tar.bz2"
 private const val PERSIAN_TTS_DIR = "vits-piper-fa_IR-gyro-medium"
 
 
@@ -196,7 +198,8 @@ fun OfflineLanguageTools(
     // Separate round-robin key cursor for offline text translation; never touches Gemini Live state.
     val offlineAiKeyCursor = remember { AtomicInteger(0) }
     val offlineAiVoiceKeyCursor = remember { AtomicInteger(0) }
-    var testingGemini by remember { mutableStateOf(false) }
+    var testingOfflineAi by remember { mutableStateOf(false) }
+    var offlineAiTestStatus by remember { mutableStateOf("آزمایش مستقل هوش مصنوعی دوبله آفلاین هنوز انجام نشده است.") }
     var liveSession by remember { mutableStateOf<GeminiLiveDubbing?>(null) }
     // ExoPlayer invokes PlayerAudioTap from its audio-render thread. Never read
     // Compose mutableState from that thread; use an atomic session reference.
@@ -217,6 +220,7 @@ fun OfflineLanguageTools(
     val verifiedTranslationLanguages = remember { ConcurrentHashMap.newKeySet<String>() }
     val translationDownloading = remember { mutableStateMapOf<String, Boolean>() }
     var modelReady by remember { mutableStateOf(false) }
+    var smallModelReady by remember { mutableStateOf(false) }
     var voiceReady by remember { mutableStateOf(false) }
     var processing by remember { mutableStateOf(false) }
     var listening by remember { mutableStateOf(false) }
@@ -361,9 +365,16 @@ fun OfflineLanguageTools(
             onGeminiStateChange(true, false, geminiKeyStatus)
         }
         val w = whisperFilesDir()
-        if (File(w, "base-encoder.int8.onnx").length() > 10_000_000 && File(w, "base-decoder.int8.onnx").length() > 80_000_000 && File(w, "base-tokens.txt").length() > 700_000) {
-            modelReady = true
-            speechStatus = "مدل Whisper Base نصب است؛ تشخیص محلی و بدون اینترنت انجام می‌شود."
+        val baseInstalled = File(w, "base-encoder.int8.onnx").length() > 10_000_000 &&
+            File(w, "base-decoder.int8.onnx").length() > 80_000_000 &&
+            File(w, "base-tokens.txt").length() > 700_000
+        smallModelReady = File(w, "small-encoder.int8.onnx").length() > 90_000_000 &&
+            File(w, "small-decoder.int8.onnx").length() > 200_000_000 &&
+            File(w, "small-tokens.txt").length() > 700_000
+        modelReady = baseInstalled || smallModelReady
+        if (modelReady) {
+            speechStatus = if (smallModelReady) "Whisper Small چندزبانه نصب است؛ روی گوشی‌های دارای حافظه کافی با دقت بالاتر فعال می‌شود."
+                else "Whisper Base چندزبانه نصب است؛ تشخیص محلی و بدون اینترنت آماده است."
         } else { w.deleteRecursively() }
         val v = voiceFilesDir()
         if (File(v, "fa_IR-gyro-medium.onnx").length() > 1_000_000 && File(v, "tokens.txt").length() > 100 && File(v, "espeak-ng-data").isDirectory && File(v, "espeak-ng-data").list()?.isNotEmpty() == true) {
@@ -414,7 +425,20 @@ fun OfflineLanguageTools(
     suspend fun loadEngines(language: SpeechLanguage) = withContext(Dispatchers.Default) {
         val w = whisperFilesDir()
         val v = voiceFilesDir()
-        require(File(w, "base-encoder.int8.onnx").isFile && File(w, "base-decoder.int8.onnx").isFile && File(w, "base-tokens.txt").isFile) {
+        val smallFilesValid = File(w, "small-encoder.int8.onnx").length() > 90_000_000 &&
+            File(w, "small-decoder.int8.onnx").length() > 200_000_000 &&
+            File(w, "small-tokens.txt").length() > 700_000
+        val memoryInfo = android.app.ActivityManager.MemoryInfo().also { info ->
+            (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(info)
+        }
+        // Whisper Small is more accurate but has a much larger decoder. Keep Base on
+        // low-memory phones to avoid native OOM and audio dropouts during playback.
+        val useSmall = smallFilesValid && memoryInfo.totalMem >= 5_500L * 1024L * 1024L
+        val modelPrefix = if (useSmall) "small" else "base"
+        val encoderFile = File(w, "$modelPrefix-encoder.int8.onnx")
+        val decoderFile = File(w, "$modelPrefix-decoder.int8.onnx")
+        val tokensFile = File(w, "$modelPrefix-tokens.txt")
+        require(encoderFile.length() > 10_000_000 && decoderFile.length() > 80_000_000 && tokensFile.length() > 700_000) {
             "فایل‌های Whisper ناقص هستند؛ ابتدا مدل تشخیص را دوباره نصب کنید."
         }
         require(File(v, "fa_IR-gyro-medium.onnx").isFile && File(v, "tokens.txt").isFile && File(v, "espeak-ng-data").isDirectory) {
@@ -425,23 +449,18 @@ fun OfflineLanguageTools(
                 featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
                 modelConfig = OfflineModelConfig(
                     whisper = OfflineWhisperModelConfig(
-                        encoder = File(w, "base-encoder.int8.onnx").absolutePath,
-                        decoder = File(w, "base-decoder.int8.onnx").absolutePath,
+                        encoder = encoderFile.absolutePath,
+                        decoder = decoderFile.absolutePath,
                         language = language.whisperCode,
                         task = "transcribe"
                     ),
-                    tokens = File(w, "base-tokens.txt").absolutePath,
-                    // Whisper Base is memory-intensive on entry-level Android devices.
-                    // A single inference thread lowers native peak memory and avoids
-                    // starving ExoPlayer/audio playback; allow two on larger devices.
-                    numThreads = run {
-                        val cores = Runtime.getRuntime().availableProcessors()
-                        when {
-                            cores >= 8 -> 4
-                            cores >= 6 -> 4
-                            cores >= 4 -> 3
-                            else -> 2
-                        }
+                    tokens = tokensFile.absolutePath,
+                    // Limit CPU contention with ExoPlayer and TTS while still using
+                    // multiple cores for ASR. The larger Small model is kept to 2 threads.
+                    numThreads = if (useSmall) 2 else when {
+                        Runtime.getRuntime().availableProcessors() >= 8 -> 3
+                        Runtime.getRuntime().availableProcessors() >= 4 -> 2
+                        else -> 1
                     },
                     provider = "cpu",
                     modelType = "whisper"
@@ -456,11 +475,13 @@ fun OfflineLanguageTools(
                         tokens = File(v, "tokens.txt").absolutePath,
                         dataDir = File(v, "espeak-ng-data").absolutePath
                     ),
-                    numThreads = 2,
+                    numThreads = if (Runtime.getRuntime().availableProcessors() >= 6) 2 else 1,
                     debug = false,
                     provider = "cpu"
                 ),
-                maxNumSentences = 2
+                // One sentence per synthesis call gives Piper/Gyro cleaner prosody
+                // and avoids odd pauses when translated text contains multiple clauses.
+                maxNumSentences = 1
             )
         ) } catch (error: Exception) {
             try { rec.release() } catch (_: Exception) { }
@@ -527,11 +548,21 @@ fun OfflineLanguageTools(
         }
 
         val activeEngine = engine ?: throw IllegalStateException("مدل صدای فارسی محلی بارگذاری نشده است")
-        val audio = activeEngine.generateWithConfig(cleanText, GenerationConfig(sid = 0, speed = 0.96f, silenceScale = 0.22f))
-        // Remove only long trailing silence; retain a short natural tail.
-        val lastAudible = audio.samples.indexOfLast { kotlin.math.abs(it) > 0.004f }
-        val trimmedEnd = if (lastAudible >= 0) minOf(audio.samples.size, lastAudible + audio.sampleRate / 12) else audio.samples.size
-        (if (trimmedEnd < audio.samples.size) audio.samples.copyOf(trimmedEnd) else audio.samples) to audio.sampleRate
+        val audio = activeEngine.generateWithConfig(cleanText, GenerationConfig(sid = 0, speed = 1.0f, silenceScale = 0.18f))
+        // Gentle loudness normalization and peak protection improve intelligibility
+        // without changing pitch or using aggressive compression.
+        val lastAudible = audio.samples.indexOfLast { kotlin.math.abs(it) > 0.0035f }
+        val trimmedEnd = if (lastAudible >= 0) minOf(audio.samples.size, lastAudible + audio.sampleRate / 10) else audio.samples.size
+        val clean = if (trimmedEnd < audio.samples.size) audio.samples.copyOf(trimmedEnd) else audio.samples
+        var sumSquares = 0.0
+        for (sample in clean) sumSquares += sample.toDouble() * sample.toDouble()
+        val rms = kotlin.math.sqrt(sumSquares / clean.size.coerceAtLeast(1)).toFloat()
+        val gain = if (rms > 0.0005f) (0.105f / rms).coerceIn(0.85f, 1.65f) else 1f
+        for (i in clean.indices) {
+            val boosted = clean[i] * gain
+            clean[i] = (boosted / (1f + kotlin.math.abs(boosted) * 0.12f)).coerceIn(-0.96f, 0.96f)
+        }
+        clean to audio.sampleRate
     }
 
     suspend fun speakPersian(text: String) {
@@ -647,7 +678,7 @@ fun OfflineLanguageTools(
         val (newRecognizer, newTts) = loadEngines(language)
         recognizer = newRecognizer
         tts = newTts
-        speechStatus = "Whisper Base آفلاین فعال است (${language.title})؛ ورودی از صدای خود پخش‌کننده است."
+        speechStatus = "Whisper ${if (smallModelReady && runCatching { val m = android.app.ActivityManager.MemoryInfo(); (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(m); m.totalMem >= 5_500L * 1024L * 1024L }.getOrDefault(false)) "Small" else "Base"} آفلاین فعال است (${language.title})؛ ورودی از صدای خود پخش‌کننده است."
         voiceStatus = "Piper/Gyro فارسی فعال است."
         listening = true
         status = "شنود صدای داخلی ExoPlayer فعال است؛ ضبط در زمان پردازش متوقف نمی‌شود."
@@ -929,6 +960,38 @@ fun OfflineLanguageTools(
         archive.delete(); staging.deleteRecursively()
     }
 
+    suspend fun downloadWhisperSmall() = withContext(Dispatchers.IO) {
+        val archive = File(context.cacheDir, WHISPER_SMALL_ARCHIVE)
+        val staging = File(context.filesDir, "$WHISPER_DIR-small-staging")
+        val destination = whisperFilesDir()
+        staging.deleteRecursively(); staging.mkdirs()
+        downloadFile(
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-small.tar.bz2",
+            archive
+        ) { done, total -> speechProgress = if (total > 0) (0.82f * done.toFloat() / total).coerceIn(0f, 0.82f) else 0f }
+        speechProgress = 0.86f
+        speechStatus = "دانلود کامل شد؛ در حال استخراج Whisper Small…"
+        extractTarBz2(archive, staging) { name, bytes -> speechStatus = "استخراج Whisper Small: $name (${bytes / (1024 * 1024)} مگابایت)" }
+        val encoder = staging.walkTopDown().firstOrNull { it.name == "small-encoder.int8.onnx" }
+            ?: error("فایل encoder مدل Whisper Small پیدا نشد")
+        val modelDir = encoder.parentFile ?: error("پوشه مدل Whisper Small نامعتبر است")
+        require(File(modelDir, "small-encoder.int8.onnx").length() > 90_000_000 &&
+            File(modelDir, "small-decoder.int8.onnx").length() > 200_000_000 &&
+            File(modelDir, "small-tokens.txt").length() > 700_000) {
+            "بسته Whisper Small ناقص است؛ دوباره دانلود کنید."
+        }
+        val installStage = File(context.filesDir, "$WHISPER_DIR-small-installing")
+        installStage.deleteRecursively(); installStage.mkdirs()
+        listOf("small-encoder.int8.onnx", "small-decoder.int8.onnx", "small-tokens.txt").forEach { name ->
+            File(modelDir, name).copyTo(File(installStage, name), overwrite = true)
+        }
+        destination.mkdirs()
+        listOf("small-encoder.int8.onnx", "small-decoder.int8.onnx", "small-tokens.txt").forEach { name ->
+            File(installStage, name).copyTo(File(destination, name), overwrite = true)
+        }
+        installStage.deleteRecursively(); archive.delete(); staging.deleteRecursively()
+    }
+
     suspend fun downloadPersianVoice() = withContext(Dispatchers.IO) {
         val destination = voiceFilesDir()
         val archive = File(context.cacheDir, "$PERSIAN_TTS_DIR.tar.bz2")
@@ -1104,52 +1167,53 @@ fun OfflineLanguageTools(
         OutlinedButton(
             onClick = {
                 if (geminiKeys.isEmpty()) {
-                    geminiKeyStatus = "ابتدا کلید API را ذخیره کنید."
-                    onGeminiStateChange(false, false, geminiKeyStatus)
+                    offlineAiTestStatus = "ابتدا کلید API را ذخیره کنید."
                 } else {
                     scope.launch {
-                        testingGemini = true
-                        geminiKeyStatus = "در حال آزمایش ارتباط واقعی با Gemini…"
-                        onGeminiStateChange(true, useGemini, geminiKeyStatus)
-                        try {
-                            var successIndex = -1
-                            var lastError: Exception? = null
-                            for ((index, candidate) in geminiKeys.withIndex()) {
-                                geminiKeyStates[index] = "testing"
-                                val probe = GeminiLiveDubbing(candidate, onStatus = { })
-                                try {
-                                    probe.connect()
-                                    successIndex = index
-                                    geminiKeyStates[index] = "tested"
-                                    break
-                                } catch (e: Exception) {
-                                    geminiKeyStates[index] = "failed"
-                                    lastError = e
-                                } finally {
-                                    probe.close()
+                        testingOfflineAi = true
+                        offlineAiTestStatus = "در حال آزمایش ترجمه هوش مصنوعی و صدای عصبی فارسی دوبله آفلاین…"
+                        var successIndex = -1
+                        var lastError: Exception? = null
+                        val probeSource = "Hello. This is a test of the offline AI dubbing engine."
+                        val probeSpeech = "سلام، این آزمایش صدای دوبله فارسی است."
+                        for ((index, candidate) in geminiKeys.withIndex()) {
+                            geminiKeyStates[index] = "testing"
+                            try {
+                                // Test the exact cloud services used by offline dubbing.
+                                // Deliberately do NOT instantiate GeminiLiveDubbing or touch Live settings.
+                                val translatedProbe = withContext(Dispatchers.IO) {
+                                    translateWithGeminiText(candidate, probeSource, "انگلیسی")
                                 }
+                                check(translatedProbe.isNotBlank()) { "پاسخ ترجمه خالی بود." }
+                                val audioProbe = withContext(Dispatchers.IO) {
+                                    synthesizePersianWithGeminiTts(candidate, probeSpeech)
+                                }
+                                check(audioProbe.first.size > audioProbe.second / 5) {
+                                    "صدای آزمایشی خالی یا بیش از حد کوتاه بود."
+                                }
+                                successIndex = index
+                                geminiKeyStates[index] = "tested"
+                                break
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                geminiKeyStates[index] = "failed"
+                                lastError = e
                             }
-                            if (successIndex >= 0) {
-                                activeGeminiKeyIndex = -1
-                                geminiKeyStatus = "آزمایش موفق بود؛ کلید شماره ${successIndex + 1} پاسخ داد. برای اتصال فعال، دوبله آنلاین را روشن کنید."
-                                status = "Gemini Live آماده دریافت صدای شبکه است."
-                            } else {
-                                activeGeminiKeyIndex = -1
-                                val detail = lastError?.localizedMessage ?: "خطای ناشناخته"
-                                geminiKeyStatus = "هیچ‌یک از ${geminiKeys.size} کلید متصل نشد: $detail"
-                            }
-                        } catch (e: Exception) {
-                            geminiKeyStatus = "آزمایش کلیدها ناموفق بود: ${e.localizedMessage ?: "خطای ناشناخته"}"
-                        } finally {
-                            testingGemini = false
-                            onGeminiStateChange(geminiKeys.isNotEmpty(), useGemini, geminiKeyStatus)
                         }
+                        if (successIndex >= 0) {
+                            offlineAiTestStatus = "اتصال دوبله آفلاین هوشمند موفق است؛ ترجمه Gemini و تولید صدای فارسی هر دو پاسخ دادند (کلید ${successIndex + 1})."
+                        } else {
+                            val detail = lastError?.localizedMessage ?: "خطای نامشخص"
+                            offlineAiTestStatus = "آزمایش سرویس‌های دوبله آفلاین ناموفق بود: $detail"
+                        }
+                        testingOfflineAi = false
                     }
                 }
             },
-            enabled = geminiKeys.isNotEmpty() && !testingGemini
-        ) { Text(if (testingGemini) "در حال آزمایش…" else "آزمایش اتصال Gemini") }
-        Text(geminiKeyStatus, color = OfflineSoft, fontSize = 12.sp)
+            enabled = geminiKeys.isNotEmpty() && !testingOfflineAi
+        ) { Text(if (testingOfflineAi) "در حال آزمایش دوبله آفلاین…" else "آزمایش هوش مصنوعی دوبله آفلاین") }
+        Text(offlineAiTestStatus, color = OfflineSoft, fontSize = 12.sp)
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text("اتصال دوبله زنده Gemini Live (نیازمند اینترنت)", color = OfflineSoft, modifier = Modifier.weight(1f), fontSize = 13.sp)
             Switch(checked = useGemini, onCheckedChange = {
@@ -1260,8 +1324,8 @@ fun OfflineLanguageTools(
             }
         }
         HorizontalDivider(color = OfflineGold.copy(alpha = .5f))
-        Text("۱) دانلود موتور تشخیص چندزبانه Whisper Base", color = OfflineGold, fontSize = 14.sp)
-        Text("مدل Whisper Base چندزبانه برای فارسی، انگلیسی، ترکی، عربی، فرانسوی، آلمانی، اسپانیایی، روسی و عبری؛ دقت تشخیص بالاتری از Tiny دارد، اما به حافظه و توان پردازشی بیشتری نیاز دارد و روی گوشی‌های ضعیف ممکن است کندتر باشد.", color = OfflineSoft, fontSize = 14.sp)
+        Text("۱) موتور تشخیص چندزبانه Whisper Base", color = OfflineGold, fontSize = 14.sp)
+        Text("مدل پایه چندزبانه برای تشخیص گفتار فارسی و زبان‌های دیگر؛ با ارتقای Small می‌توان دقت تشخیص را بالاتر برد.", color = OfflineSoft, fontSize = 14.sp)
         Button(enabled = !downloadingSpeech && !listening, onClick = {
             scope.launch {
                 downloadingSpeech = true; speechProgress = 0f
@@ -1273,6 +1337,26 @@ fun OfflineLanguageTools(
         }, modifier = Modifier.fillMaxWidth()) {
             Icon(if (modelReady) Icons.Default.CheckCircle else Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text(if (downloadingSpeech) "در حال دریافت Whisper…" else if (modelReady) "به‌روزرسانی موتور تشخیص گفتار" else "دانلود مدل تشخیص گفتار")
         }
+        OutlinedButton(enabled = !downloadingSpeech && !listening, onClick = {
+            scope.launch {
+                downloadingSpeech = true; speechProgress = 0f
+                speechStatus = "در حال دریافت مدل دقیق‌تر Whisper Small؛ چندصد مگابایت…"
+                try {
+                    downloadWhisperSmall()
+                    smallModelReady = true
+                    modelReady = true
+                    speechProgress = 1f
+                    speechStatus = "✓ Whisper Small نصب شد؛ روی گوشی‌های دارای حداقل حدود ۶ گیگابایت RAM به‌صورت خودکار فعال می‌شود؛ روی گوشی‌های کم‌حافظه Whisper Base حفظ می‌شود."
+                } catch (e: Exception) {
+                    speechStatus = "ارتقای Whisper Small ناموفق بود: ${e.localizedMessage ?: "خطا"}"
+                } finally { downloadingSpeech = false }
+            }
+        }, modifier = Modifier.fillMaxWidth()) {
+            Icon(if (smallModelReady) Icons.Default.CheckCircle else Icons.Default.Download, null)
+            Spacer(Modifier.width(6.dp))
+            Text(if (downloadingSpeech) "در حال ارتقای Whisper…" else if (smallModelReady) "به‌روزرسانی Whisper Small" else "ارتقای دقت تشخیص به Whisper Small")
+        }
+        Text("Whisper Small چندزبانه دقت تشخیص بالاتری از Base دارد، اما حجم و مصرف RAM بیشتری دارد. برنامه روی گوشی‌های کم‌حافظه برای جلوگیری از کندی و قطع صدا، Base را نگه می‌دارد.", color = OfflineSoft, fontSize = 12.sp)
         if (downloadingSpeech) {
             if (speechProgress > 0f) LinearProgressIndicator(progress = { speechProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
             else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -1756,7 +1840,7 @@ $sourceText""".trimIndent()
             .put("temperature", 0.15)
             .put("maxOutputTokens", 512))
     val request = Request.Builder()
-        .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
+        .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent")
         .header("x-goog-api-key", apiKey)
         .header("Content-Type", "application/json; charset=utf-8")
         .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
