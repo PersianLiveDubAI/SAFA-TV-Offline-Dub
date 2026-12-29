@@ -8,7 +8,7 @@ import java.security.spec.X509EncodedKeySpec
 import java.util.UUID
 
 /**
- * One-day local trial and RSA-signed, device-bound activation.
+ * Two-day local trial and RSA-signed, device-bound activation.
  * The private signing key must NEVER be included in the APK.
  */
 object ActivationManager {
@@ -17,7 +17,7 @@ object ActivationManager {
     private const val KEY_START = "trial_start"
     private const val KEY_LAST_SEEN = "last_seen"
     private const val KEY_ACTIVATED = "activated"
-    private const val TRIAL_MS = 1L * 24L * 60L * 60L * 1000L
+    private const val TRIAL_MS = 2L * 24L * 60L * 60L * 1000L
     private const val PUBLIC_KEY_DER_B64 = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1lSI28aQF/P6+JnhmaKWK2tB5Jw72jUMAUL2uSJwlRLfLynONtNaH+C3+u4shVXCQjBuUJM3yYXVyY7M68n8/t1QAat+Q4dcLc8yEvR+6wK9jHl0TESkzROeCZbnWJkie5fFN/hzBtt+rfIKu3K+DxOMCyHoG9WhLDAGe8qjRCykqnot911ZyZpe43PDNZkWmijj2B1G1wrC2rw5RE4j34JnjWzsLZ1MoCe4lI9CZaZCxRFM33qZQIx1aO+kE2aKdsBdVXBliu0M9EjKiXg4HHcbKeUUOLrVbi/4KOnPXUbDwBToQZnAQRhN9gZy6i0X0AMBPcySEdhhpHgb3SpIMQIDAQAB"
 
     data class State(val deviceId: String, val remainingMs: Long, val activated: Boolean) {

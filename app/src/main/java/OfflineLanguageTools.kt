@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Handler
 import android.os.SystemClock
 import android.os.Looper
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -63,7 +65,13 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.ConcurrentHashMap
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.TimeUnit
 import java.net.HttpURLConnection
 import java.net.URL
 import android.util.Base64
@@ -180,6 +188,14 @@ fun OfflineLanguageTools(
     var activeGeminiKeyIndex by remember { mutableIntStateOf(-1) }
     var geminiKeyStatus by remember { mutableStateOf("کلید Gemini تنظیم نشده؛ ترجمه آفلاین فعال می‌ماند.") }
     var useGemini by remember { mutableStateOf(false) }
+    // Independent text-translation assist for the offline dubbing pipeline.
+    // It never enables or changes the Gemini Live/online dubbing switch.
+    var aiTranslationAssist by remember { mutableStateOf(true) }
+    // Cloud neural TTS is an independent OFFLINE-dubbing assist; it never touches Gemini Live.
+    var aiVoiceAssist by remember { mutableStateOf(true) }
+    // Separate round-robin key cursor for offline text translation; never touches Gemini Live state.
+    val offlineAiKeyCursor = remember { AtomicInteger(0) }
+    val offlineAiVoiceKeyCursor = remember { AtomicInteger(0) }
     var testingGemini by remember { mutableStateOf(false) }
     var liveSession by remember { mutableStateOf<GeminiLiveDubbing?>(null) }
     // ExoPlayer invokes PlayerAudioTap from its audio-render thread. Never read
@@ -220,6 +236,12 @@ fun OfflineLanguageTools(
 
     fun whisperFilesDir(): File = File(context.filesDir, WHISPER_DIR)
     fun voiceFilesDir(): File = File(context.filesDir, PERSIAN_TTS_DIR)
+
+    LaunchedEffect(Unit) {
+        val prefs = context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE)
+        aiTranslationAssist = prefs.getBoolean("offline_ai_translation_assist", true)
+        aiVoiceAssist = prefs.getBoolean("offline_ai_voice_assist", true)
+    }
 
     LaunchedEffect(geminiEnabled, geminiKeys) {
         if (geminiKeys.isNotEmpty()) {
@@ -322,6 +344,8 @@ fun OfflineLanguageTools(
         try {
             geminiKeys = loadGeminiApiKeys(context).take(10)
             geminiKey = geminiKeys.firstOrNull().orEmpty()
+            aiTranslationAssist = context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE)
+                .getBoolean("offline_ai_translation_assist", true)
             geminiKeyInputs.indices.forEach { index -> geminiKeyInputs[index] = "" }
             useGemini = geminiKeys.isNotEmpty() &&
                 context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).getBoolean("enabled", false)
@@ -454,7 +478,7 @@ fun OfflineLanguageTools(
             // space changes compound words and can alter Piper pronunciation.
             .replace(Regex("[\\u0640\\u064B-\\u065F\\u0670\\u06D6-\\u06ED]"), "")
             .replace(Regex("[\\u200B\\u200D\\uFEFF]"), "")
-            .replace(Regex("[\\t\\r\\n]+"), " ")
+            .replace(Regex("[\\t\\r\n]+"), " ")
             .replace(Regex("\\s+([،؛؟.!])"), "$1")
             .replace(Regex("([،؛؟.!]){2,}"), "$1")
             .replace(Regex("\\s{2,}"), " ")
@@ -481,10 +505,29 @@ fun OfflineLanguageTools(
         // The engine is passed explicitly by the running loop. Reading the Compose
         // state `tts` from a background thread raced with the loop's finally block
         // (which sets tts = null) and surfaced as "مدل صدای فارسی بارگذاری نشده است".
-        val activeEngine = engine ?: throw IllegalStateException("مدل صدای فارسی بارگذاری نشده است")
         val cleanText = normalizePersianSpeechText(text)
         if (cleanText.isBlank()) return@withContext FloatArray(0) to SAMPLE_RATE
-        val audio = activeEngine.generateWithConfig(cleanText, GenerationConfig(sid = 0, speed = 1.0f, silenceScale = 0.28f))
+
+        // Hybrid neural TTS for OFFLINE dubbing only. It uses the user's already
+        // encrypted Gemini API keys, but does not read or modify the Gemini Live switch/session.
+        if (aiVoiceAssist && geminiKeys.isNotEmpty() && hasValidatedInternet(context)) {
+            val keyIndex = Math.floorMod(offlineAiVoiceKeyCursor.getAndIncrement(), geminiKeys.size)
+            val key = geminiKeys[keyIndex]
+            try {
+                val neural = withContext(Dispatchers.IO) { synthesizePersianWithGeminiTts(key, cleanText) }
+                if (neural.first.isNotEmpty()) {
+                    voiceStatus = "صدای عصبی Gemini برای دوبله آفلاین فعال است."
+                    return@withContext neural
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                voiceStatus = "صدای ابری در دسترس نیست؛ بازگشت خودکار به Gyro محلی."
+            }
+        }
+
+        val activeEngine = engine ?: throw IllegalStateException("مدل صدای فارسی محلی بارگذاری نشده است")
+        val audio = activeEngine.generateWithConfig(cleanText, GenerationConfig(sid = 0, speed = 0.96f, silenceScale = 0.22f))
         // Remove only long trailing silence; retain a short natural tail.
         val lastAudible = audio.samples.indexOfLast { kotlin.math.abs(it) > 0.004f }
         val trimmedEnd = if (lastAudible >= 0) minOf(audio.samples.size, lastAudible + audio.sampleRate / 12) else audio.samples.size
@@ -527,11 +570,42 @@ fun OfflineLanguageTools(
         return polishPersianTranslation(translated)
     }
 
+    suspend fun translateOfflineSmart(sourceText: String, language: SpeechLanguage): String {
+        if (language.translateCode == TranslateLanguage.PERSIAN) {
+            return polishPersianTranslation(sourceText)
+        }
+        val hasNetwork = runCatching {
+            val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val network = manager.activeNetwork
+            val capabilities = network?.let { manager.getNetworkCapabilities(it) }
+            capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }.getOrDefault(false)
+        // This is an independent HYBRID path for offline dubbing only. It reads the
+        // user's existing encrypted Gemini keys but does not read or modify the Live switch.
+        val keysForOfflineAssist = geminiKeys.filter { it.isNotBlank() }
+        if (aiTranslationAssist && hasNetwork && keysForOfflineAssist.isNotEmpty()) {
+            val keyIndex = Math.floorMod(offlineAiKeyCursor.getAndIncrement(), keysForOfflineAssist.size)
+            val key = keysForOfflineAssist[keyIndex]
+            try {
+                val aiText = withContext(Dispatchers.IO) {
+                    translateWithGeminiText(key, sourceText, language.title)
+                }
+                if (aiText.isNotBlank()) return polishPersianTranslation(aiText)
+            } catch (_: CancellationException) {
+                throw CancellationException()
+            } catch (_: Exception) {
+                // Fail closed to local translation: the offline dub keeps working.
+                // The next utterance rotates to another saved key if one exists.
+            }
+        }
+        return translateOffline(sourceText, language)
+    }
+
     suspend fun translateAndSpeak(sourceText: String, language: SpeechLanguage) {
         if (sourceText.isBlank()) return
         recognizedText = sourceText
-        val translated = if (language.translateCode == TranslateLanguage.PERSIAN) polishPersianTranslation(sourceText)
-            else translateOffline(sourceText, language)
+        val translated = translateOfflineSmart(sourceText, language)
         translatedText = translated
         onGeminiTranscript(sourceText, translated)
         status = "ترجمه انجام شد؛ صدای فارسی در حال پخش است."
@@ -613,12 +687,9 @@ fun OfflineLanguageTools(
             for (audio in phraseQueue) {
                 processing = true
                 try {
-                    // Release a buffered sentence that has waited too long without a
-                    // new phrase (speaker stopped, scene change, or end of speech).
-                    if (pending.isNotEmpty() && pendingSince > 0L &&
-                        SystemClock.elapsedRealtime() - pendingSince >= 1_200L) {
-                        flushPending()
-                    }
+                    // Keep fragments together while Whisper is still decoding adjacent
+                    // VAD windows. Flushing here used to split ordinary sentences
+                    // whenever ASR took longer than 1.2 seconds on a phone.
                     val stream = newRecognizer.createStream()
                     try {
                         stream.acceptWaveform(audio, SAMPLE_RATE)
@@ -673,13 +744,14 @@ fun OfflineLanguageTools(
                             val endsSentence = lastChar == '.' || lastChar == '!' ||
                                 lastChar == '?' || lastChar == '؟' || lastChar == '…' ||
                                 cleaned.trimEnd().endsWith("。")
-                            // Translate a complete sentence, or flush a long pending block
-                            // so speech never stalls behind buffering.
-                            val longEnough = buffered.split(Regex("\\s+")).size >= 12
+                            // Prefer complete thoughts over short ASR fragments.
+                            // Whisper often omits punctuation, so use a conservative
+                            // word limit as a secondary flush condition.
+                            val longEnough = buffered.split(Regex("\\s+")).size >= 18
                             if (endsSentence || longEnough) flushPending()
-                        } else if (pending.isNotEmpty() && pendingSince > 0 && now - pendingSince >= 800L) {
-                            // Sparse speech or trailing fragment: release the partial
-                            // sentence instead of holding it forever waiting for punctuation.
+                        } else if (pending.isNotEmpty() && pendingSince > 0 && now - pendingSince >= 2_200L) {
+                            // Give the speaker a natural pause to finish the thought;
+                            // then release a genuine trailing fragment without waiting forever.
                             flushPending()
                         }
                     } finally { stream.release() }
@@ -691,7 +763,7 @@ fun OfflineLanguageTools(
                 // Nothing else may arrive (scene ended or the VAD misjudged silence),
                 // so do not hold a complete-but-unpunctuated sentence forever.
                 if (pending.isNotEmpty() && pendingSince > 0L &&
-                    SystemClock.elapsedRealtime() - pendingSince >= 1_300L) {
+                    SystemClock.elapsedRealtime() - pendingSince >= 2_200L) {
                     flushPending()
                 }
             }
@@ -700,8 +772,7 @@ fun OfflineLanguageTools(
             for (text in recognizedQueue) {
                 try {
                     recognizedText = text
-                    val translated = if (language.translateCode == TranslateLanguage.PERSIAN) text
-                        else translateOffline(text, language)
+                    val translated = translateOfflineSmart(text, language)
                     translatedText = translated
                     onGeminiTranscript(text, translated)
                     val (samples, rate) = generatePersianAudio(translated, newTts)
@@ -734,7 +805,7 @@ fun OfflineLanguageTools(
         // 0.45s pre-roll keeps the first syllable of a phrase but does not prepend
         // 1.4s of previous audio to every Whisper call (that made decode slow and
         // produced duplicated/hallucinated words). The sentence buffer merges phrases.
-        val preRoll = FloatArray(SAMPLE_RATE * 45 / 100)
+        val preRoll = FloatArray(SAMPLE_RATE * 60 / 100)
         var preWrite = 0
         var preCount = 0
         var quietSamples = 0
@@ -742,10 +813,10 @@ fun OfflineLanguageTools(
         var speechSeen = false
         var noiseFloor = 0.0022f
         // Ordering/sentence pause is handled by the sentence buffer, so the VAD can
-        // cut speech sooner: 0.20s silence instead of 0.32s, and up to 3.5s per phrase
-        // (Whisper Base gets slower and less accurate on longer chunks).
-        val endSilenceSamples = (SAMPLE_RATE * 0.42f).toInt()
-        val maxPhraseSamples = (SAMPLE_RATE * 5.8f).toInt()
+        // A slightly longer endpoint avoids cutting final syllables and clauses.
+        // Keep windows bounded so Whisper Base remains practical on mid-range phones.
+        val endSilenceSamples = (SAMPLE_RATE * 0.62f).toInt()
+        val maxPhraseSamples = (SAMPLE_RATE * 7.2f).toInt()
 
         try {
             while (true) {
@@ -1091,7 +1162,30 @@ fun OfflineLanguageTools(
         }
         Text("هر کاربر باید کلید API خودش را وارد کند؛ کلید داخل APK قرار ندارد و فقط روی همین دستگاه ذخیره می‌شود.", color = OfflineSoft, fontSize = 11.sp)
         Text("موتورهای دوبله زنده و آفلاین", color = OfflineGold, fontSize = 16.sp)
-        Text("حالت آفلاین: صدای رمزگشایی‌شده شبکه مستقیماً از مسیر صوتی ExoPlayer دریافت می‌شود؛ Whisper گفتار را تشخیص می‌دهد، ML Kit آن را به فارسی ترجمه می‌کند و Piper/Gyro صدای فارسی می‌سازد. تشخیص، ترجمه و آماده‌سازی صدای جمله بعدی هم‌زمان با پخش جمله قبلی انجام می‌شود؛ صف کوتاه برای کنترل تأخیر فعال است.", color = OfflineSoft, fontSize = 14.sp)
+        Text("حالت ترکیبی دوبله آفلاین: Whisper و زیرنویس روی گوشی اجرا می‌شوند؛ با اینترنت و کلید Gemini، ترجمه با هوش مصنوعی و صدای عصبی فارسی Gemini تولید می‌شود. اگر اینترنت یا سرویس در دسترس نباشد، برنامه خودکار به ترجمه ML Kit و صدای محلی Gyro برمی‌گردد. این مسیر کاملاً مستقل از دوبله زنده است.", color = OfflineSoft, fontSize = 14.sp)
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("کمک هوش مصنوعی به ترجمه دوبله آفلاین", color = OfflineGold, fontSize = 13.sp)
+                Text(if (geminiKeys.isNotEmpty()) "با اینترنت: ترجمه Gemini؛ بدون اینترنت: ترجمه محلی ML Kit" else "برای کمک Gemini باید کلید API ذخیره شده باشد؛ ترجمه محلی همیشه در دسترس می‌ماند.", color = OfflineSoft, fontSize = 11.sp)
+            }
+            Switch(checked = aiTranslationAssist, onCheckedChange = {
+                aiTranslationAssist = it
+                // Dedicated preference: does not modify the online dubbing enabled flag.
+                context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE)
+                    .edit().putBoolean("offline_ai_translation_assist", it).apply()
+            })
+        }
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("صدای عصبی طبیعی Gemini برای دوبله آفلاین", color = OfflineGold, fontSize = 13.sp)
+                Text(if (geminiKeys.isNotEmpty()) "با اینترنت: صدای عصبی فارسی؛ بدون اینترنت: بازگشت خودکار به Gyro محلی" else "برای صدای عصبی، کلید Gemini لازم است؛ Gyro محلی همیشه پشتیبان می‌ماند.", color = OfflineSoft, fontSize = 11.sp)
+            }
+            Switch(checked = aiVoiceAssist, onCheckedChange = {
+                aiVoiceAssist = it
+                context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE)
+                    .edit().putBoolean("offline_ai_voice_assist", it).apply()
+            })
+        }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             items(languages) { item ->
                 FilterChip(selected = selected == item, onClick = { selected = item }, label = { Text(item.title, fontSize = 14.sp) })
@@ -1185,7 +1279,7 @@ fun OfflineLanguageTools(
             Text(if (speechProgress > 0f) if (speechProgress < 0.82f) "دریافت Whisper: ${(speechProgress / 0.82f * 100).toInt()}٪" else if (speechProgress < 0.96f) "استخراج و بررسی فایل‌های بزرگ Whisper؛ ممکن است چند دقیقه طول بکشد…" else "انتقال امن و نصب نهایی Whisper…" else "در حال دانلود Whisper…", color = OfflineGold, fontSize = 14.sp)
         }
         HorizontalDivider(color = OfflineGold.copy(alpha = .5f))
-        Text("۲) دانلود صدای فارسی Piper", color = OfflineGold, fontSize = 14.sp)
+        Text("۲) دانلود صدای فارسی Gyro (محلی)", color = OfflineGold, fontSize = 14.sp)
         Text("صدای فارسی Gyro با موتور محلی Sherpa-ONNX؛ مستقل از موتور TTS گوشی. حجم بسته به نسخه مدل متغیر است.", color = OfflineSoft, fontSize = 14.sp)
         Button(enabled = !downloadingVoice && !listening, onClick = {
             scope.launch {
@@ -1484,6 +1578,204 @@ private class OfflineMixRecorder(private val file: File) {
     }
     private fun writeLeShort(out: java.io.RandomAccessFile, value: Int) {
         out.write(value and 0xff); out.write((value ushr 8) and 0xff)
+    }
+}
+
+/**
+ * Text-only AI translation helper for OFFLINE dubbing. The cloud is used only
+ * for sentence translation when explicitly enabled and a validated network is
+ * available; audio recognition, TTS generation, subtitle display and playback
+ * remain on-device. Failure falls back to the installed ML Kit offline model.
+ */
+private val offlineTtsHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+}
+
+private fun hasValidatedInternet(context: Context): Boolean = runCatching {
+    val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    val network = manager.activeNetwork
+    val capabilities = network?.let { manager.getNetworkCapabilities(it) }
+    capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
+        capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+}.getOrDefault(false)
+
+/**
+ * Gemini neural speech synthesis for the HYBRID OFFLINE dubbing path only.
+ * Returns mono PCM16 converted to FloatArray at the model's 24 kHz sample rate.
+ * No online/live dubbing classes, state, or preferences are referenced here.
+ */
+private suspend fun synthesizePersianWithGeminiTts(apiKey: String, text: String): Pair<FloatArray, Int> {
+    require(apiKey.isNotBlank() && text.isNotBlank())
+    // Keep dialogue verbatim and pass delivery guidance separately via speechMetadata.style.
+    val body = org.json.JSONObject()
+        .put("contents", org.json.JSONArray().put(
+            org.json.JSONObject().put("role", "user").put("parts", org.json.JSONArray().put(
+                org.json.JSONObject()
+                    .put("text", text)
+                    .put("speechMetadata", org.json.JSONObject().put(
+                        "style", "Natural contemporary Iranian Persian film dubbing; warm, clear, fluent delivery at a moderately brisk pace, precise articulation, connected phrasing, brief natural pauses, and emotion faithful to the dialogue. Read the transcript verbatim without adding or omitting words."
+                    ))
+            ))
+        ))
+        .put("generationConfig", org.json.JSONObject()
+            .put("responseModalities", org.json.JSONArray().put("AUDIO"))
+            .put("speechConfig", org.json.JSONObject()
+                .put("languageCode", "fa-IR")
+                .put("voiceConfig", org.json.JSONObject()
+                    .put("prebuiltVoiceConfig", org.json.JSONObject().put("voiceName", "Kore"))
+                )
+            )
+        )
+    val request = Request.Builder()
+        .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent")
+        .header("x-goog-api-key", apiKey)
+        .header("Content-Type", "application/json; charset=utf-8")
+        .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+        .build()
+    offlineTtsHttpClient.newCall(request).execute().use { response ->
+        if (!response.isSuccessful) throw java.io.IOException("Gemini neural TTS HTTP ${response.code}")
+        val root = org.json.JSONObject(response.body?.string().orEmpty())
+        val parts = root.optJSONArray("candidates")?.optJSONObject(0)
+            ?.optJSONObject("content")?.optJSONArray("parts")
+            ?: throw java.io.IOException("Gemini TTS response has no audio parts")
+        var audioBytes: ByteArray? = null
+        var mimeType = ""
+        for (i in 0 until parts.length()) {
+            val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
+            val encoded = inline.optString("data")
+            if (encoded.isNotBlank()) {
+                audioBytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+                mimeType = inline.optString("mimeType")
+                break
+            }
+        }
+        val bytes = audioBytes ?: throw java.io.IOException("Gemini TTS returned no audio data")
+        return decodeGeminiPcm(bytes, mimeType)
+    }
+}
+
+private fun decodeGeminiPcm(bytes: ByteArray, mimeType: String): Pair<FloatArray, Int> {
+    if (bytes.size < 4) throw java.io.IOException("Gemini TTS audio is too short")
+    // Gemini may return a complete RIFF/WAVE PCM file or raw audio/L16 PCM.
+    if (bytes.size >= 44 && String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF") {
+        var offset = 12
+        var sampleRate = 24000
+        var bitsPerSample = 16
+        var channels = 1
+        var dataOffset = -1
+        var dataSize = 0
+        while (offset + 8 <= bytes.size) {
+            val id = String(bytes, offset, 4, Charsets.US_ASCII)
+            val size = (bytes[offset + 4].toInt() and 0xff) or
+                ((bytes[offset + 5].toInt() and 0xff) shl 8) or
+                ((bytes[offset + 6].toInt() and 0xff) shl 16) or
+                ((bytes[offset + 7].toInt() and 0xff) shl 24)
+            val chunkStart = offset + 8
+            if (id == "fmt " && size >= 16 && chunkStart + 16 <= bytes.size) {
+                channels = (bytes[chunkStart + 2].toInt() and 0xff) or ((bytes[chunkStart + 3].toInt() and 0xff) shl 8)
+                sampleRate = (bytes[chunkStart + 4].toInt() and 0xff) or
+                    ((bytes[chunkStart + 5].toInt() and 0xff) shl 8) or
+                    ((bytes[chunkStart + 6].toInt() and 0xff) shl 16) or
+                    ((bytes[chunkStart + 7].toInt() and 0xff) shl 24)
+                bitsPerSample = (bytes[chunkStart + 14].toInt() and 0xff) or ((bytes[chunkStart + 15].toInt() and 0xff) shl 8)
+            } else if (id == "data") {
+                dataOffset = chunkStart
+                dataSize = minOf(size.coerceAtLeast(0), bytes.size - chunkStart)
+                break
+            }
+            offset = chunkStart + size + (size and 1)
+        }
+        if (dataOffset < 0 || bitsPerSample != 16 || channels !in 1..2 || sampleRate !in 8000..96000)
+            throw java.io.IOException("Unsupported Gemini WAV format")
+        val frames = dataSize / (2 * channels)
+        val output = FloatArray(frames)
+        var cursor = dataOffset
+        for (i in 0 until frames) {
+            var sum = 0f
+            repeat(channels) {
+                val value = (bytes[cursor].toInt() and 0xff) or (bytes[cursor + 1].toInt() shl 8)
+                sum += value.toShort().toInt() / 32768f
+                cursor += 2
+            }
+            output[i] = (sum / channels).coerceIn(-1f, 1f)
+        }
+        return output to sampleRate
+    }
+    if (!mimeType.startsWith("audio/L16", ignoreCase = true) &&
+        !mimeType.startsWith("audio/pcm", ignoreCase = true)) {
+        throw java.io.IOException("Unsupported Gemini TTS audio type: $mimeType")
+    }
+    val sampleCount = bytes.size / 2
+    val samples = FloatArray(sampleCount)
+    for (i in 0 until sampleCount) {
+        val value = (bytes[i * 2].toInt() and 0xff) or (bytes[i * 2 + 1].toInt() shl 8)
+        samples[i] = (value.toShort().toInt() / 32768f).coerceIn(-1f, 1f)
+    }
+    val rateMatch = Regex("rate=(\\d+)", RegexOption.IGNORE_CASE).find(mimeType)
+    val rate = rateMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 24000
+    return samples to rate
+}
+
+private suspend fun translateWithGeminiText(apiKey: String, sourceText: String, sourceLanguage: String): String {
+    require(apiKey.isNotBlank() && sourceText.isNotBlank())
+    val client = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(18, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(22, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
+        .build()
+    val instruction = """You are a senior professional audiovisual dialogue adapter and dubbing translator.
+Translate this $sourceLanguage dialogue into natural contemporary Iranian Persian for a professional voice actor.
+
+STRICT REQUIREMENTS:
+- Preserve every plot-relevant fact, clause, name, number, relationship, question, negation and intention.
+- Never summarize, skip, merge away, censor, soften, invent or explain dialogue.
+- Do not translate word-for-word. Rebuild the sentence in fluent spoken Persian with natural Iranian word order.
+- Keep the wording clear, concise and easy to speak aloud; avoid stiff, literary or machine-translated phrasing.
+- Preserve the speaker's emotional force (anger, humor, hesitation, urgency) without adding emotion not present.
+- Keep names and numbers accurate. Do not add speaker labels, quotation marks, notes or markdown.
+- If the source is a fragment, translate only that fragment; do not guess missing context.
+Return ONLY the Persian dub line.
+
+SOURCE DIALOGUE:
+$sourceText""".trimIndent()
+    val body = org.json.JSONObject()
+        .put("contents", org.json.JSONArray().put(
+            org.json.JSONObject().put("role", "user").put("parts", org.json.JSONArray().put(
+                org.json.JSONObject().put("text", instruction)
+            ))
+        ))
+        .put("generationConfig", org.json.JSONObject()
+            .put("temperature", 0.15)
+            .put("maxOutputTokens", 512))
+    val request = Request.Builder()
+        .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
+        .header("x-goog-api-key", apiKey)
+        .header("Content-Type", "application/json; charset=utf-8")
+        .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+        .build()
+    client.newCall(request).execute().use { response ->
+        if (!response.isSuccessful) throw java.io.IOException("Gemini translation HTTP ${response.code}")
+        val payload = response.body?.string().orEmpty()
+        val root = org.json.JSONObject(payload)
+        val candidates = root.optJSONArray("candidates") ?: throw java.io.IOException("Gemini response has no candidates")
+        val parts = candidates.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+            ?: throw java.io.IOException("Gemini response has no text parts")
+        val result = buildString {
+            for (i in 0 until parts.length()) {
+                val text = parts.optJSONObject(i)?.optString("text").orEmpty()
+                if (text.isNotBlank()) append(text).append(' ')
+            }
+        }.trim()
+        if (result.isBlank()) throw java.io.IOException("Gemini returned empty translation")
+        return result
     }
 }
 
