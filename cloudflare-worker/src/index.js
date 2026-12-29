@@ -2,7 +2,7 @@
  * SAFA TV - Gemini Live WebSocket Relay (safe diagnostics)
  * Secrets and credential values are NEVER logged or returned.
  */
-const VERSION = "5.8.15-diagnostic";
+const VERSION = "5.8.16-gemini-diagnostics";
 const GEMINI_LIVE_URL =
   "https://generativelanguage.googleapis.com/ws/" +
   "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
@@ -154,10 +154,22 @@ export default {
           status: upstreamResponse.status,
           detail: clean,
         });
+        const upstreamStatus = upstreamResponse.status;
+        const likelyCause = upstreamStatus === 403
+          ? "Google rejected this API key or project: check Gemini API enablement, API-key restrictions, account/region eligibility, model access, and quota."
+          : upstreamStatus === 401
+            ? "Google did not accept the supplied Gemini API key."
+            : upstreamStatus === 429
+              ? "Gemini quota or request-rate limit was reached."
+              : upstreamStatus === 404
+                ? "The requested Gemini Live model or endpoint was not found for this API."
+                : "Google rejected the WebSocket handshake.";
         return json({
           error: "Gemini WebSocket handshake rejected",
-          upstreamStatus: upstreamResponse.status,
+          upstreamStatus,
+          upstreamStatusText: safeDetail(upstreamResponse.statusText, apiKey),
           detail: clean,
+          likelyCause,
           diagnosticId: requestId,
         }, 502);
       }
