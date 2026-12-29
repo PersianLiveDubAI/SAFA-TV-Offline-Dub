@@ -252,11 +252,28 @@ class GeminiLiveDubbing(
                 // Surface the actual HTTP rejection returned by Cloudflare/Google.
                 // This prevents an upstream 401/403/404/429/502 from appearing only
                 // as the generic 20-second setup timeout in the Android UI.
-                val responseDetail = response?.let {
-                    val body = try { it.body?.string()?.take(1200).orEmpty() }
+                val responseDetail = response?.let { http ->
+                    val body = try { http.body?.string()?.take(1800).orEmpty() }
                     catch (_: Exception) { "" }
-                    "HTTP ${it.code} ${it.message}" +
-                        if (body.isNotBlank()) ": $body" else ""
+                    // The Cloudflare relay wraps Google's handshake rejection in a
+                    // 502 JSON envelope. Unwrap it so the user sees Google's real
+                    // status and diagnostic message, not just the proxy status.
+                    val parsed = runCatching { JSONObject(body) }.getOrNull()
+                    val upstream = parsed?.optInt("upstreamStatus", 0) ?: 0
+                    val upstreamDetail = parsed?.optString("detail").orEmpty()
+                    val diagnosticId = parsed?.optString("diagnosticId").orEmpty()
+                    val effectiveStatus = if (upstream > 0) upstream else http.code
+                    if (effectiveStatus in setOf(401, 403, 404, 429)) {
+                        val hint = when (effectiveStatus) {
+                            401 -> "کلید API نامعتبر یا غیرفعال است؛ کلید AI Studio را بررسی کنید."
+                            403 -> "گوگل دسترسی را رد کرده است؛ محدودیت API key، فعال بودن Gemini API، منطقه/حساب و سهمیه پروژه را بررسی کنید. این خطا از خود Google است، نه قطع اینترنت گوشی."
+                            404 -> "مدل یا مسیر Live برای این API key در دسترس نیست."
+                            429 -> "سهمیه یا نرخ درخواست‌های Gemini تمام شده است؛ بعداً دوباره تلاش کنید."
+                            else -> "پاسخ ردشده از سرویس بالادستی Google."
+                        }
+                        "Gemini HTTP $effectiveStatus: ${upstreamDetail.ifBlank { parsed?.optString("message").orEmpty().ifBlank { http.message } }}. $hint" +
+                            if (diagnosticId.isNotBlank()) " شناسه پیگیری: $diagnosticId" else ""
+                    } else "HTTP ${http.code} ${http.message}" + if (body.isNotBlank()) ": $body" else ""
                 }.orEmpty()
                 val detail = if (responseDetail.isNotBlank()) responseDetail
                     else (t.localizedMessage ?: "اتصال شبکه قطع شد")

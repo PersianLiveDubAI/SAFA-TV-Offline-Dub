@@ -90,6 +90,11 @@ private const val SAMPLE_RATE = 16000
 private const val WHISPER_DIR = "safa-whisper-base-multilingual"
 private const val WHISPER_SMALL_ARCHIVE = "sherpa-onnx-whisper-small.tar.bz2"
 private const val PERSIAN_TTS_DIR = "vits-piper-fa_IR-gyro-medium"
+private val PERSIAN_VOICE_IDS = listOf("gyro", "ganji", "amir")
+private fun persianVoiceDir(context: Context, voiceId: String): File =
+    if (voiceId == "gyro") File(context.filesDir, PERSIAN_TTS_DIR)
+    else File(context.filesDir, "vits-piper-fa_IR-$voiceId-medium")
+private fun persianVoiceModelName(voiceId: String) = "fa_IR-$voiceId-medium.onnx"
 
 
 /**
@@ -222,6 +227,10 @@ fun OfflineLanguageTools(
     var modelReady by remember { mutableStateOf(false) }
     var smallModelReady by remember { mutableStateOf(false) }
     var voiceReady by remember { mutableStateOf(false) }
+    var selectedVoiceId by remember { mutableStateOf("gyro") }
+    var voiceMenuExpanded by remember { mutableStateOf(false) }
+    var speechSpeed by remember { mutableFloatStateOf(1.0f) }
+    var speechPauseMs by remember { mutableIntStateOf(180) }
     var processing by remember { mutableStateOf(false) }
     var listening by remember { mutableStateOf(false) }
     var recognizer by remember { mutableStateOf<OfflineRecognizer?>(null) }
@@ -239,7 +248,14 @@ fun OfflineLanguageTools(
     }
 
     fun whisperFilesDir(): File = File(context.filesDir, WHISPER_DIR)
-    fun voiceFilesDir(): File = File(context.filesDir, PERSIAN_TTS_DIR)
+    fun voiceFilesDir(): File = persianVoiceDir(context, selectedVoiceId)
+    fun isPersianVoiceInstalled(voiceId: String): Boolean {
+        val dir = persianVoiceDir(context, voiceId)
+        return File(dir, persianVoiceModelName(voiceId)).length() > 1_000_000 &&
+            File(dir, "tokens.txt").length() > 100 &&
+            File(dir, "espeak-ng-data").isDirectory &&
+            File(dir, "espeak-ng-data").list()?.isNotEmpty() == true
+    }
 
     LaunchedEffect(Unit) {
         val prefs = context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE)
@@ -376,11 +392,9 @@ fun OfflineLanguageTools(
             speechStatus = if (smallModelReady) "Whisper Small چندزبانه نصب است؛ روی گوشی‌های دارای حافظه کافی با دقت بالاتر فعال می‌شود."
                 else "Whisper Base چندزبانه نصب است؛ تشخیص محلی و بدون اینترنت آماده است."
         } else { w.deleteRecursively() }
-        val v = voiceFilesDir()
-        if (File(v, "fa_IR-gyro-medium.onnx").length() > 1_000_000 && File(v, "tokens.txt").length() > 100 && File(v, "espeak-ng-data").isDirectory && File(v, "espeak-ng-data").list()?.isNotEmpty() == true) {
-            voiceReady = true
-            voiceStatus = "صدای فارسی Gyro نصب و آماده است؛ به TTS سامسونگ وابسته نیست."
-        } else { v.deleteRecursively() }
+        voiceReady = isPersianVoiceInstalled(selectedVoiceId)
+        voiceStatus = if (voiceReady) "صدای فارسی ${selectedVoiceId.uppercase()} نصب است و کاملاً محلی اجرا می‌شود."
+            else "صدای ${selectedVoiceId.uppercase()} هنوز نصب نشده است؛ برای دریافت آن از گزینه دانلود استفاده کنید."
         languages.filter { it.translateCode != TranslateLanguage.PERSIAN }.forEach { language ->
             runCatching {
                 val sourceModel = TranslateRemoteModel.Builder(language.translateCode).build()
@@ -441,8 +455,8 @@ fun OfflineLanguageTools(
         require(encoderFile.length() > 10_000_000 && decoderFile.length() > 80_000_000 && tokensFile.length() > 700_000) {
             "فایل‌های Whisper ناقص هستند؛ ابتدا مدل تشخیص را دوباره نصب کنید."
         }
-        require(File(v, "fa_IR-gyro-medium.onnx").isFile && File(v, "tokens.txt").isFile && File(v, "espeak-ng-data").isDirectory) {
-            "فایل‌های صدای فارسی ناقص هستند؛ ابتدا صدای Gyro را دوباره نصب کنید."
+        require(File(v, persianVoiceModelName(selectedVoiceId)).isFile && File(v, "tokens.txt").isFile && File(v, "espeak-ng-data").isDirectory) {
+            "فایل‌های صدای ${selectedVoiceId.uppercase()} ناقص هستند؛ مدل انتخاب‌شده را دوباره نصب کنید."
         }
         val rec = OfflineRecognizer(
             config = OfflineRecognizerConfig(
@@ -471,7 +485,7 @@ fun OfflineLanguageTools(
             config = OfflineTtsConfig(
                 model = OfflineTtsModelConfig(
                     vits = OfflineTtsVitsModelConfig(
-                        model = File(v, "fa_IR-gyro-medium.onnx").absolutePath,
+                        model = File(v, persianVoiceModelName(selectedVoiceId)).absolutePath,
                         tokens = File(v, "tokens.txt").absolutePath,
                         dataDir = File(v, "espeak-ng-data").absolutePath
                     ),
@@ -548,12 +562,17 @@ fun OfflineLanguageTools(
         }
 
         val activeEngine = engine ?: throw IllegalStateException("مدل صدای فارسی محلی بارگذاری نشده است")
-        val audio = activeEngine.generateWithConfig(cleanText, GenerationConfig(sid = 0, speed = 1.0f, silenceScale = 0.18f))
+        val generated = activeEngine.generateWithConfig(
+            cleanText,
+            GenerationConfig(sid = 0, speed = speechSpeed.coerceIn(0.80f, 1.25f), silenceScale = 0.18f)
+        )
+        // Configurable inter-utterance pause; silence is appended after the local
+        // model has synthesized the phrase, without changing the original TV audio.
         // Gentle loudness normalization and peak protection improve intelligibility
         // without changing pitch or using aggressive compression.
-        val lastAudible = audio.samples.indexOfLast { kotlin.math.abs(it) > 0.0035f }
-        val trimmedEnd = if (lastAudible >= 0) minOf(audio.samples.size, lastAudible + audio.sampleRate / 10) else audio.samples.size
-        val clean = if (trimmedEnd < audio.samples.size) audio.samples.copyOf(trimmedEnd) else audio.samples
+        val lastAudible = generated.samples.indexOfLast { kotlin.math.abs(it) > 0.0035f }
+        val trimmedEnd = if (lastAudible >= 0) minOf(generated.samples.size, lastAudible + generated.sampleRate / 10) else generated.samples.size
+        val clean = if (trimmedEnd < generated.samples.size) generated.samples.copyOf(trimmedEnd) else generated.samples
         var sumSquares = 0.0
         for (sample in clean) sumSquares += sample.toDouble() * sample.toDouble()
         val rms = kotlin.math.sqrt(sumSquares / clean.size.coerceAtLeast(1)).toFloat()
@@ -562,7 +581,8 @@ fun OfflineLanguageTools(
             val boosted = clean[i] * gain
             clean[i] = (boosted / (1f + kotlin.math.abs(boosted) * 0.12f)).coerceIn(-0.96f, 0.96f)
         }
-        clean to audio.sampleRate
+        val pauseSamples = (generated.sampleRate * speechPauseMs / 1000).coerceIn(0, generated.sampleRate)
+        (if (pauseSamples > 0) clean + FloatArray(pauseSamples) else clean) to generated.sampleRate
     }
 
     suspend fun speakPersian(text: String) {
@@ -992,39 +1012,42 @@ fun OfflineLanguageTools(
         installStage.deleteRecursively(); archive.delete(); staging.deleteRecursively()
     }
 
-    suspend fun downloadPersianVoice() = withContext(Dispatchers.IO) {
-        val destination = voiceFilesDir()
-        val archive = File(context.cacheDir, "$PERSIAN_TTS_DIR.tar.bz2")
-        val staging = File(context.filesDir, "$PERSIAN_TTS_DIR-staging")
+    suspend fun downloadPersianVoice(voiceId: String = selectedVoiceId) = withContext(Dispatchers.IO) {
+        require(voiceId in PERSIAN_VOICE_IDS) { "مدل صدای فارسی پشتیبانی نمی‌شود." }
+        val modelDirName = if (voiceId == "gyro") PERSIAN_TTS_DIR else "vits-piper-fa_IR-$voiceId-medium"
+        val modelFileName = persianVoiceModelName(voiceId)
+        val destination = persianVoiceDir(context, voiceId)
+        val archive = File(context.cacheDir, "$modelDirName.tar.bz2")
+        val staging = File(context.filesDir, "$modelDirName-staging")
         staging.deleteRecursively(); staging.mkdirs()
-        downloadFile("https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$PERSIAN_TTS_DIR.tar.bz2", archive) { done, total ->
+        downloadFile("https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$modelDirName.tar.bz2", archive) { done, total ->
             voiceProgress = if (total > 0) (0.82f * done.toFloat() / total).coerceIn(0f, 0.82f) else 0f
         }
         voiceProgress = 0.86f
-        voiceStatus = "دانلود کامل شد؛ در حال استخراج صدای Gyro…"
-        extractTarBz2(archive, staging) { name, bytes -> voiceStatus = "در حال استخراج Piper/Gyro: $name (${bytes / (1024 * 1024)} مگابایت)" }
+        voiceStatus = "دانلود کامل شد؛ در حال استخراج صدای ${voiceId.uppercase()}…"
+        extractTarBz2(archive, staging) { name, bytes -> voiceStatus = "در حال استخراج Piper/${voiceId.uppercase()}: $name (${bytes / (1024 * 1024)} مگابایت)" }
         voiceProgress = 0.92f
-        val model = staging.walkTopDown().firstOrNull { it.name == "fa_IR-gyro-medium.onnx" }
-            ?: error("فایل صدای Gyro در بسته دانلودشده پیدا نشد")
+        val model = staging.walkTopDown().firstOrNull { it.name == modelFileName }
+            ?: error("فایل صدای ${voiceId.uppercase()} در بسته دانلودشده پیدا نشد")
         val source = model.parentFile ?: error("پوشه صدای فارسی نامعتبر است")
-        require(File(source, "fa_IR-gyro-medium.onnx").length() > 1_000_000 &&
+        require(File(source, modelFileName).length() > 1_000_000 &&
             File(source, "tokens.txt").length() > 100 &&
             File(source, "espeak-ng-data").isDirectory && File(source, "espeak-ng-data").list()?.isNotEmpty() == true) {
             "بسته صدای فارسی ناقص است؛ فایل مدل، tokens یا داده‌های eSpeak موجود نیست."
         }
         voiceProgress = 0.96f
-        voiceStatus = "فایل‌های Piper معتبرند؛ در حال نصب نهایی صدا…"
-        val installStage = File(context.filesDir, "$PERSIAN_TTS_DIR-installing")
+        voiceStatus = "فایل‌های Piper معتبرند؛ در حال نصب نهایی صدای ${voiceId.uppercase()}…"
+        val installStage = File(context.filesDir, "$modelDirName-installing")
         installStage.deleteRecursively()
         source.copyRecursively(installStage, overwrite = true)
-        require(File(installStage, "fa_IR-gyro-medium.onnx").length() > 1_000_000 &&
+        require(File(installStage, modelFileName).length() > 1_000_000 &&
             File(installStage, "tokens.txt").length() > 100 &&
             File(installStage, "espeak-ng-data").list()?.isNotEmpty() == true) { "اعتبارسنجی صدای فارسی ناموفق بود." }
         installDirectoryAtomically(installStage, destination)
         archive.delete(); staging.deleteRecursively()
     }
 
-    LaunchedEffect(offlineDub, selected, modelReady, voiceReady) {
+    LaunchedEffect(offlineDub, selected, selectedVoiceId, modelReady, voiceReady) {
         if (!offlineDub) {
             stopEngines()
             status = "دوبله آفلاین خاموش است."
@@ -1363,23 +1386,68 @@ fun OfflineLanguageTools(
             Text(if (speechProgress > 0f) if (speechProgress < 0.82f) "دریافت Whisper: ${(speechProgress / 0.82f * 100).toInt()}٪" else if (speechProgress < 0.96f) "استخراج و بررسی فایل‌های بزرگ Whisper؛ ممکن است چند دقیقه طول بکشد…" else "انتقال امن و نصب نهایی Whisper…" else "در حال دانلود Whisper…", color = OfflineGold, fontSize = 14.sp)
         }
         HorizontalDivider(color = OfflineGold.copy(alpha = .5f))
-        Text("۲) دانلود صدای فارسی Gyro (محلی)", color = OfflineGold, fontSize = 14.sp)
-        Text("صدای فارسی Gyro با موتور محلی Sherpa-ONNX؛ مستقل از موتور TTS گوشی. حجم بسته به نسخه مدل متغیر است.", color = OfflineSoft, fontSize = 14.sp)
+        Text("۲) انتخاب صدای دوبله فارسی (کاملاً محلی)", color = OfflineGold, fontSize = 14.sp)
+        Text("Gyro موتور اصلی و پیش‌فرض باقی می‌ماند. Ganji و Amir مدل‌های مستقل Piper هستند و هرکدام جداگانه دانلود می‌شوند.", color = OfflineSoft, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf("gyro" to "Gyro", "ganji" to "Ganji", "amir" to "Amir").forEach { (id, title) ->
+                FilterChip(
+                    selected = selectedVoiceId == id,
+                    onClick = {
+                        if (!listening && !downloadingVoice) {
+                            selectedVoiceId = id
+                            context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE)
+                                .edit().putString("offline_persian_voice", id).apply()
+                            voiceReady = isPersianVoiceInstalled(id)
+                            voiceStatus = if (voiceReady) "صدای $title نصب است؛ آماده استفاده آفلاین." else "صدای $title نصب نیست؛ برای دانلود اقدام کنید."
+                        }
+                    },
+                    label = { Text(title, fontSize = 12.sp) },
+                    enabled = !downloadingVoice && !listening
+                )
+            }
+        }
+        Text("سرعت گفتار: ${"%.2f".format(java.util.Locale.US, speechSpeed)}×", color = OfflineSoft, fontSize = 12.sp)
+        Slider(value = speechSpeed, onValueChange = {
+            speechSpeed = it
+            context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).edit().putFloat("offline_speech_speed", it).apply()
+        }, valueRange = 0.80f..1.25f, enabled = !listening)
+        Text("مکث بین جمله‌ها: ${speechPauseMs} میلی‌ثانیه", color = OfflineSoft, fontSize = 12.sp)
+        Slider(value = speechPauseMs.toFloat(), onValueChange = {
+            speechPauseMs = it.toInt()
+            context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).edit().putInt("offline_speech_pause_ms", speechPauseMs).apply()
+        }, valueRange = 0f..700f, enabled = !listening)
+        Text("مدل انتخاب‌شده: ${selectedVoiceId.uppercase()} — نصب ${if (voiceReady) "شده" else "نشده"}", color = OfflineGold, fontSize = 12.sp)
+        Text("دانلود یا به‌روزرسانی صدای انتخاب‌شده", color = OfflineSoft, fontSize = 12.sp)
         Button(enabled = !downloadingVoice && !listening, onClick = {
             scope.launch {
                 downloadingVoice = true; voiceProgress = 0f
-                voiceStatus = "در حال دریافت بسته صدای Gyro…"
-                try { downloadPersianVoice(); voiceReady = true; voiceProgress = 1f; voiceStatus = "✓ صدای فارسی Gyro نصب شد و آفلاین آماده است." }
-                catch (e: Exception) { voiceStatus = "دانلود صدای فارسی ناموفق بود: ${e.localizedMessage ?: "خطا"}" }
+                val voiceToInstall = selectedVoiceId
+                voiceStatus = "در حال دریافت بسته صدای ${voiceToInstall.uppercase()}…"
+                try { downloadPersianVoice(voiceToInstall); voiceReady = true; voiceProgress = 1f; voiceStatus = "✓ صدای ${voiceToInstall.uppercase()} نصب شد و آفلاین آماده است." }
+                catch (e: Exception) { voiceStatus = "دانلود صدای ${voiceToInstall.uppercase()} ناموفق بود: ${e.localizedMessage ?: "خطا"}" }
                 finally { downloadingVoice = false }
             }
         }, modifier = Modifier.fillMaxWidth()) {
-            Icon(if (voiceReady) Icons.Default.CheckCircle else Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text(if (downloadingVoice) "در حال دریافت صدا…" else if (voiceReady) "به‌روزرسانی موتور صدای فارسی" else "دانلود صدای دوبله فارسی")
+            Icon(if (voiceReady) Icons.Default.CheckCircle else Icons.Default.Download, null); Spacer(Modifier.width(6.dp)); Text(if (downloadingVoice) "در حال دریافت صدا…" else if (voiceReady) "به‌روزرسانی صدای ${selectedVoiceId.uppercase()}" else "دانلود صدای ${selectedVoiceId.uppercase()}")
         }
+        OutlinedButton(enabled = !downloadingVoice && !listening, onClick = {
+            scope.launch {
+                downloadingVoice = true; voiceProgress = 0f
+                voiceStatus = "در حال تعمیر مستقل و نصب مجدد موتور اصلی Gyro؛ صدای انتخاب‌شده تغییر نمی‌کند…"
+                try {
+                    downloadPersianVoice("gyro")
+                    voiceStatus = if (selectedVoiceId == "gyro") { voiceReady = true; "✓ موتور اصلی Gyro تعمیر و دوباره نصب شد." }
+                        else "✓ Gyro تعمیر شد؛ صدای انتخاب‌شده ${selectedVoiceId.uppercase()} بدون تغییر باقی ماند."
+                    voiceProgress = 1f
+                } catch (e: Exception) {
+                    voiceStatus = "تعمیر Gyro ناموفق بود: ${e.localizedMessage ?: "خطا"}"
+                } finally { downloadingVoice = false }
+            }
+        }, modifier = Modifier.fillMaxWidth()) { Text("تعمیر و ارتقای مستقل موتور اصلی Gyro") }
         if (downloadingVoice) {
             if (voiceProgress > 0f) LinearProgressIndicator(progress = { voiceProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
             else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            Text(if (voiceProgress > 0f) if (voiceProgress < 0.82f) "دریافت صدای Gyro: ${(voiceProgress / 0.82f * 100).toInt()}٪" else if (voiceProgress < 0.96f) "استخراج فایل‌های Piper/Gyro؛ ممکن است چند دقیقه طول بکشد…" else "انتقال امن و نصب نهایی صدای Gyro…" else "در حال دانلود صدای Gyro…", color = OfflineGold, fontSize = 14.sp)
+            Text(if (voiceProgress > 0f) if (voiceProgress < 0.82f) "دریافت صدای ${selectedVoiceId.uppercase()}: ${(voiceProgress / 0.82f * 100).toInt()}٪" else if (voiceProgress < 0.96f) "استخراج فایل‌های Piper؛ ممکن است چند دقیقه طول بکشد…" else "انتقال امن و نصب نهایی صدای انتخاب‌شده…" else "در حال دانلود صدای انتخاب‌شده…", color = OfflineGold, fontSize = 14.sp)
         }
         HorizontalDivider(color = OfflineGold.copy(alpha = .5f))
         Text("دانلود زبان‌های ترجمه به فارسی", color = OfflineGold, fontSize = 14.sp)
