@@ -755,13 +755,27 @@ fun OfflineLanguageTools(
     suspend fun startOfflineLoop(language: SpeechLanguage) = coroutineScope {
         val (newRecognizer, newTts) = loadEngines(language)
         val alternateVoiceId = if (selectedVoiceId == "mana") "gyro" else "mana"
-        val alternateTts = if (isPersianVoiceInstalled(alternateVoiceId)) {
-            runCatching { createPersianTtsEngine(context, alternateVoiceId) }.getOrNull()
-        } else null
+        // Both offline Persian voice engines are initialized together and kept
+        // alive for the whole dubbing session. Speaker diarization routes each
+        // recognized segment to the matching engine; neither engine is removed
+        // or deferred until the first alternate-speaker segment.
+        val alternateTts: OfflineTts = try {
+            check(isPersianVoiceInstalled(alternateVoiceId)) {
+                "مدل صدای دوم نصب نیست؛ ابتدا صدای جایگزین ($alternateVoiceId) را دانلود کنید."
+            }
+            createPersianTtsEngine(context, alternateVoiceId)
+        } catch (error: Throwable) {
+            try { newRecognizer.release() } catch (_: Exception) { }
+            try { newTts.release() } catch (_: Exception) { }
+            throw IllegalStateException(
+                "راه‌اندازی هم‌زمان دو موتور صدای آفلاین ناموفق بود: ${error.localizedMessage ?: "خطای حافظه یا مدل"}",
+                error
+            )
+        }
         recognizer = newRecognizer
         tts = newTts
         speechStatus = "Whisper ${if (smallModelReady && runCatching { val m = android.app.ActivityManager.MemoryInfo(); (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(m); m.totalMem >= 5_500L * 1024L * 1024L }.getOrDefault(false)) "Small" else "Base"} آفلاین فعال است (${language.title})؛ ورودی از صدای خود پخش‌کننده است."
-        voiceStatus = "Piper/Gyro فارسی فعال است."
+        voiceStatus = "هر دو موتور صدای فارسی فعال‌اند: $selectedVoiceId و $alternateVoiceId؛ انتخاب صدا با تشخیص گوینده انجام می‌شود."
         listening = true
         status = "شنود صدای داخلی ExoPlayer فعال است؛ ضبط در زمان پردازش متوقف نمی‌شود."
 
@@ -884,7 +898,7 @@ fun OfflineLanguageTools(
                             // word limit as a secondary flush condition.
                             val longEnough = buffered.split(Regex("\\s+")).size >= 14
                             if (endsSentence || longEnough) flushPending()
-                        } else if (pending.isNotEmpty() && pendingSince > 0 && now - pendingSince >= 3_600L) {
+                        } else if (pending.isNotEmpty() && pendingSince > 0 && now - pendingSince >= 2_000L) {
                             // Give the speaker a natural pause to finish the thought;
                             // then release a genuine trailing fragment without waiting forever.
                             flushPending()
@@ -898,7 +912,7 @@ fun OfflineLanguageTools(
                 // Nothing else may arrive (scene ended or the VAD misjudged silence),
                 // so do not hold a complete-but-unpunctuated sentence forever.
                 if (pending.isNotEmpty() && pendingSince > 0L &&
-                    SystemClock.elapsedRealtime() - pendingSince >= 3_600L) {
+                    SystemClock.elapsedRealtime() - pendingSince >= 2_000L) {
                     flushPending()
                 }
             }
@@ -912,8 +926,8 @@ fun OfflineLanguageTools(
                     translatedText = translated
                     onGeminiTranscript(text, translated)
                     val selectedSpeakerEngine = when (recognized.voiceClass) {
-                        SpeakerDiarizationEngine.VoiceClass.FEMALE -> if (selectedVoiceId == "mana") newTts else (alternateTts ?: newTts)
-                        SpeakerDiarizationEngine.VoiceClass.MALE -> if (selectedVoiceId == "mana") (alternateTts ?: newTts) else newTts
+                        SpeakerDiarizationEngine.VoiceClass.FEMALE -> if (selectedVoiceId == "mana") newTts else alternateTts
+                        SpeakerDiarizationEngine.VoiceClass.MALE -> if (selectedVoiceId == "mana") alternateTts else newTts
                         SpeakerDiarizationEngine.VoiceClass.UNKNOWN -> newTts
                     }
                     val (samples, rate) = generatePersianAudio(translated, selectedSpeakerEngine)
@@ -956,7 +970,7 @@ fun OfflineLanguageTools(
         // Ordering/sentence pause is handled by the sentence buffer, so the VAD can
         // A slightly longer endpoint avoids cutting final syllables and clauses.
         // Keep windows bounded so Whisper Base remains practical on mid-range phones.
-        val endSilenceSamples = (SAMPLE_RATE * 0.82f).toInt()
+        val endSilenceSamples = (SAMPLE_RATE * 0.62f).toInt()
         val maxPhraseSamples = (SAMPLE_RATE * 10.5f).toInt()
 
         try {
