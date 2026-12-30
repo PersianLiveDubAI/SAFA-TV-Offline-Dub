@@ -1,124 +1,103 @@
-name: SAFA TV Android Build
+
+name: SAFA TV Android Build APK
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
 
 permissions:
   contents: read
 
 jobs:
   build:
-    name: Build SAFA TV APK
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    name: Build and Verify APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Gradle 8.9
+      - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Install Android SDK
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+
+      - name: Install Android SDK packages
         shell: bash
         run: |
           set -euo pipefail
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          SDKMANAGER="$(find "$SDK_ROOT" -type f -name sdkmanager -print -quit)"
-          if [[ -z "$SDKMANAGER" ]]; then
-            echo "ERROR: sdkmanager not found under $SDK_ROOT"
-            find "$SDK_ROOT" -maxdepth 4 -type f -name sdkmanager -print || true
-            exit 1
-          fi
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
-          echo "$SDK_ROOT/build-tools/35.0.0" >> "$GITHUB_PATH"
 
-      - name: Locate Android Gradle Project
-        shell: bash
-        run: |
-          set -euo pipefail
-          PROJECT_FILE="$(find . -maxdepth 8 -type f \
-            \( -name settings.gradle -o -name settings.gradle.kts \) \
-            -not -path '*/.gradle/*' -print -quit)"
-          if [[ -z "$PROJECT_FILE" ]]; then
-            echo "ERROR: settings.gradle(.kts) not found."
-            find . -maxdepth 4 -type f | sort | head -n 200
-            exit 1
-          fi
-          PROJECT_DIR="$(dirname "$PROJECT_FILE")"
-          echo "Found Gradle project: $PROJECT_DIR"
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
 
-      - name: Build Debug APK
+          yes | sdkmanager --licenses >/dev/null || true
+
+      - name: Build debug APK
         shell: bash
         env:
           GEMINI_PROXY_URL: ${{ vars.GEMINI_PROXY_URL || '' }}
           GEMINI_PROXY_TOKEN: ${{ secrets.SAFA_PROXY_TOKEN || '' }}
         run: |
-          set -uo pipefail
-          cd "$PROJECT_DIR"
-          LOG="$RUNNER_TEMP/safa-gradle-build.log"
-          GRADLE_ARGS=(--no-daemon --stacktrace --warning-mode all clean assembleDebug)
+          set -euo pipefail
 
-          # The Gemini relay is optional. The app supports direct Gemini access
-          # when these build-time values are not configured.
+          args=(
+            --no-daemon
+            --stacktrace
+            --warning-mode all
+            clean
+            :app:assembleDebug
+          )
+
           if [[ -n "$GEMINI_PROXY_URL" ]]; then
-            GRADLE_ARGS+=("-PGEMINI_PROXY_URL=$GEMINI_PROXY_URL")
+            args+=("-PGEMINI_PROXY_URL=$GEMINI_PROXY_URL")
           fi
+
           if [[ -n "$GEMINI_PROXY_TOKEN" ]]; then
-            GRADLE_ARGS+=("-PGEMINI_PROXY_TOKEN=$GEMINI_PROXY_TOKEN")
+            args+=("-PGEMINI_PROXY_TOKEN=$GEMINI_PROXY_TOKEN")
           fi
 
-          echo "Starting Gradle build (proxy configured: $([[ -n "$GEMINI_PROXY_URL" && -n "$GEMINI_PROXY_TOKEN" ]] && echo yes || echo no))"
-          gradle "${GRADLE_ARGS[@]}" 2>&1 | tee "$LOG"
-          BUILD_STATUS=${PIPESTATUS[0]}
+          gradle "${args[@]}"
 
-          if [[ "$BUILD_STATUS" -ne 0 ]]; then
-            echo ""
-            echo "========== FULL GRADLE FAILURE CONTEXT (last 250 lines) =========="
-            tail -n 250 "$LOG" || true
-            echo "========== ERROR MARKERS =========="
-            grep -n -E '(^e: | error:|Unresolved reference|What went wrong|Caused by:|Could not |Execution failed|BUILD FAILED|FAILURE:)' "$LOG" | tail -n 120 || true
-            echo "===================================="
-            exit "$BUILD_STATUS"
-          fi
-
-          echo "Gradle build completed successfully."
-
-      - name: Verify APK
+      - name: Verify APK and checksum
         shell: bash
         run: |
           set -euo pipefail
-          APK="$(find "$PROJECT_DIR" -type f -path '*/build/outputs/apk/debug/*.apk' -print -quit)"
-          if [[ -z "$APK" ]]; then
-            echo "ERROR: APK file not found after successful Gradle build."
-            find "$PROJECT_DIR" -type f -path '*/build/outputs/*' -print || true
-            exit 1
-          fi
-          echo "APK created: $APK"
-          ls -lh "$APK"
-          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+
+          test -s "$APK"
+
+          python3 -c 'import sys,zipfile; p=sys.argv[1]; z=zipfile.ZipFile(p); n=set(z.namelist()); m={"AndroidManifest.xml","classes.dex"}-n; b=z.testzip(); z.close(); raise SystemExit(("APK missing: "+", ".join(sorted(m))) if m else ("Corrupt APK entry: "+str(b) if b else 0))' "$APK"
+
+          mkdir -p artifact
+
+          cp "$APK" artifact/app-debug.apk
+
+          sha256sum artifact/app-debug.apk | tee artifact/apk-sha256.txt
+
+          echo "APK validation successful."
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: SAFA-TV-APK
-          path: ${{ env.APK_PATH }}
+          name: SAFA-TV-debug-apk
+          path: |
+            artifact/app-debug.apk
+            artifact/apk-sha256.txt
           if-no-files-found: error
           retention-days: 14
