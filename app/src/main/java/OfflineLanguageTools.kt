@@ -1391,7 +1391,7 @@ fun OfflineLanguageTools(
                             }
                         }
                         if (successIndex >= 0) {
-                            offlineAiTestStatus = "اتصال دوبله آفلاین هوشمند موفق است؛ ترجمه Gemini و تولید صدای فارسی هر دو پاسخ دادند (کلید ${successIndex + 1})."
+                            offlineAiTestStatus = "کلید شماره ${successIndex + 1} برای ترجمه و صدای Gemini معتبر است. این آزمایش اتصال Gemini Live را جداگانه بررسی نمی‌کند؛ برای آن کلید، سوئیچ دوبله زنده را روشن کنید."
                         } else {
                             val detail = lastError?.localizedMessage ?: "خطای نامشخص"
                             offlineAiTestStatus = "آزمایش سرویس‌های دوبله آفلاین ناموفق بود: $detail"
@@ -1984,10 +1984,9 @@ private suspend fun synthesizePersianWithGeminiTts(apiKey: String, text: String)
     offlineTtsHttpClient.newCall(request).execute().use { response ->
         if (!response.isSuccessful) {
             val errorBody = response.body?.string().orEmpty()
-            val googleMessage = runCatching {
-                org.json.JSONObject(errorBody).optJSONObject("error")?.optString("message").orEmpty()
-            }.getOrDefault("")
-            throw java.io.IOException("Gemini neural TTS HTTP ${response.code}: ${googleMessage.ifBlank { errorBody.take(500) }}")
+            throw java.io.IOException(
+                "Gemini TTS: ${summarizeGeminiHttpError(response.code, errorBody)}"
+            )
         }
         val root = org.json.JSONObject(response.body?.string().orEmpty())
         val parts = root.optJSONArray("candidates")?.optJSONObject(0)
@@ -2113,10 +2112,9 @@ $sourceText""".trimIndent()
     client.newCall(request).execute().use { response ->
         if (!response.isSuccessful) {
             val errorBody = response.body?.string().orEmpty()
-            val googleMessage = runCatching {
-                org.json.JSONObject(errorBody).optJSONObject("error")?.optString("message").orEmpty()
-            }.getOrDefault("")
-            throw java.io.IOException("Gemini translation HTTP ${response.code}: ${googleMessage.ifBlank { errorBody.take(500) }}")
+            throw java.io.IOException(
+                summarizeGeminiHttpError(response.code, errorBody)
+            )
         }
         val payload = response.body?.string().orEmpty()
         val root = org.json.JSONObject(payload)

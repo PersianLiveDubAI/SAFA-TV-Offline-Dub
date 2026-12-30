@@ -64,11 +64,9 @@ class GeminiLiveDubbing(
     private val proxyToken: String = BuildConfig.GEMINI_PROXY_TOKEN
 ) {
     companion object {
-        // Current production Live model for the Gemini Developer API.
-        // Translation behavior is specified in systemInstruction.
-        private const val TRANSLATE_MODEL = "models/gemini-live-1"
-        // Compatibility fallback for projects where Live 1 is not yet enabled.
-        private const val FALLBACK_MODEL = "models/gemini-3.8-live"
+        // Current documented Gemini Developer API Live model.
+        // Keep this aligned with Google's WebSocket quickstart model identifier.
+        private const val LIVE_MODEL = "models/gemini-3.8-live"
         private const val INPUT_RATE = 16_000
         private const val OUTPUT_RATE = 24_000
         private const val INPUT_CHUNK_SAMPLES = INPUT_RATE / 10 // 100 ms
@@ -87,7 +85,6 @@ class GeminiLiveDubbing(
     @Volatile private var outputVolume = initialOutputVolume.coerceIn(0f, 1f)
     @Volatile private var socket: WebSocket? = null
     @Volatile private var activeTrack: AudioTrack? = null
-    @Volatile private var activeModel: String = TRANSLATE_MODEL
     // Bounded queues favor current live speech over delayed audio from an earlier scene.
     private val inputQueue = ArrayBlockingQueue<ShortArray>(24)
     // A full translated sentence is several chunks of PCM (24 kHz, ~200ms each).
@@ -105,26 +102,13 @@ class GeminiLiveDubbing(
     }
 
     /**
-     * Connect using the continuous translation model first; if Google rejects it
-     * for this key/project, fall back to the conversational Live model with the
-     * translation prompt. The chosen model is remembered for reconnects.
+     * Connect to the documented Gemini Live model. Do not mask authentication,
+     * model-access, or project-permission failures by retrying another model.
      */
     suspend fun connect() = withContext(Dispatchers.IO) {
         check(apiKey.isNotBlank()) { "کلید Gemini وارد نشده است." }
         check(!closed.get()) { "نشست دوبله بسته شده است." }
-        val first = activeModel
-        try {
-            connectWith(first)
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (e: Exception) {
-            if (first != TRANSLATE_MODEL || closed.get()) throw e
-            // Rejected at setup (invalid model / unsupported feature / quota): retry
-            // once with the general Live model that accepts the same API key tiers.
-            onStatus("مدل ترجمه پیوسته در دسترس نبود؛ اتصال با موتور جایگزین…")
-            activeModel = FALLBACK_MODEL
-            connectWith(FALLBACK_MODEL)
-        }
+        connectWith(LIVE_MODEL)
     }
 
     private suspend fun connectWith(model: String) = withContext(Dispatchers.IO) {
@@ -152,11 +136,14 @@ class GeminiLiveDubbing(
                 .addHeader("X-Goog-Api-Key", apiKey)
             workerUrl
         } else {
-            // Direct Gemini Developer API Live Translate mode. Google accepts the
-            // x-goog-api-key handshake header; do not put the secret in URL logs.
-            requestBuilder.addHeader("x-goog-api-key", apiKey)
+            // Google's Live WebSocket quickstart authenticates the handshake with
+            // the key query parameter. Keep this URL out of logs because it contains
+            // the credential; REST requests continue to use x-goog-api-key headers.
             "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
                 .toHttpUrl()
+                .newBuilder()
+                .addQueryParameter("key", apiKey)
+                .build()
         }
         val request = requestBuilder.url(url).build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
@@ -174,13 +161,10 @@ class GeminiLiveDubbing(
                     "Keep each utterance concise and synchronized, but never cut off its final words."
                 val systemInstruction = JSONObject()
                     .put("parts", JSONArray().put(JSONObject().put("text", instructionText)))
-                // Gemini Developer API Live setup: responseModalities is part
-                // of generationConfig, not a top-level setup field.
-                val generationConfig = JSONObject()
-                    .put("responseModalities", JSONArray().put("AUDIO"))
+                // Match the documented Live WebSocket setup shape.
                 val setupConfig = JSONObject()
                     .put("model", model)
-                    .put("generationConfig", generationConfig)
+                    .put("responseModalities", JSONArray().put("AUDIO"))
                     .put("systemInstruction", systemInstruction)
                     .put("inputAudioTranscription", JSONObject())
                     .put("outputAudioTranscription", JSONObject())
@@ -447,9 +431,9 @@ class GeminiLiveDubbing(
                 .setSampleRate(OUTPUT_RATE)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                 .build())
-            // Keep a short hardware queue: a one-second AudioTrack buffer makes live
-            // translation noticeably late even when the network is fast.
-            .setBufferSizeInBytes(maxOf(minBuffer, OUTPUT_RATE / 2))
+            // A half-second PCM16 buffer absorbs short scheduling/network jitter.
+            // PCM16 mono uses two bytes per sample; OUTPUT_RATE bytes = 0.5 s.
+            .setBufferSizeInBytes(maxOf(minBuffer, OUTPUT_RATE))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         check(track.state == AudioTrack.STATE_INITIALIZED) { "ساخت خروجی صدای دوبله ناموفق بود." }
