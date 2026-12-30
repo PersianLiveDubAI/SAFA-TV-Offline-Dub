@@ -22,11 +22,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - uses: android-actions/setup-android@v3
-      - name: Install Android SDK packages
-        run: |
-          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-          yes | sdkmanager --licenses >/dev/null || true
+      - name: Setup Android SDK (supported packages only)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
       - name: Build APK
         env:
           GEMINI_PROXY_URL: ${{ vars.GEMINI_PROXY_URL || '' }}
@@ -63,7 +65,11 @@ jobs:
         with:
           name: SAFA-TV-0.8.88-debug-apk
           path: artifacts
-      - uses: android-actions/setup-android@v3
+      - name: Setup Android SDK for emulator
+        uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
       - name: Emulator install and launch test
         uses: reactivecircus/android-emulator-runner@v2
         with:
