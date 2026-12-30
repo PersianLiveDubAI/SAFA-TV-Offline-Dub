@@ -90,11 +90,33 @@ private const val SAMPLE_RATE = 16000
 private const val WHISPER_DIR = "safa-whisper-base-multilingual"
 private const val WHISPER_SMALL_ARCHIVE = "sherpa-onnx-whisper-small.tar.bz2"
 private const val PERSIAN_TTS_DIR = "vits-piper-fa_IR-gyro-medium"
-private val PERSIAN_VOICE_IDS = listOf("gyro", "ganji", "amir")
+private val PERSIAN_VOICE_IDS = listOf("gyro", "ganji", "amir", "mana")
+private const val MANA_MODEL_FILE = "fa_IR-mana-medium.onnx"
+private const val MANA_CONFIG_FILE = "fa_IR-mana-medium.onnx.json"
 private fun persianVoiceDir(context: Context, voiceId: String): File =
     if (voiceId == "gyro") File(context.filesDir, PERSIAN_TTS_DIR)
     else File(context.filesDir, "vits-piper-fa_IR-$voiceId-medium")
-private fun persianVoiceModelName(voiceId: String) = "fa_IR-$voiceId-medium.onnx"
+private fun persianVoiceModelName(voiceId: String) =
+    if (voiceId == "mana") MANA_MODEL_FILE else "fa_IR-$voiceId-medium.onnx"
+
+private fun createPersianTtsEngine(context: Context, voiceId: String): OfflineTts {
+    val dir = persianVoiceDir(context, voiceId)
+    return OfflineTts(
+        config = OfflineTtsConfig(
+            model = OfflineTtsModelConfig(
+                vits = OfflineTtsVitsModelConfig(
+                    model = File(dir, persianVoiceModelName(voiceId)).absolutePath,
+                    tokens = File(dir, "tokens.txt").absolutePath,
+                    dataDir = File(dir, "espeak-ng-data").absolutePath
+                ),
+                numThreads = if (Runtime.getRuntime().availableProcessors() >= 6) 2 else 1,
+                debug = false,
+                provider = "cpu"
+            ),
+            maxNumSentences = 1
+        )
+    )
+}
 
 
 /**
@@ -219,6 +241,10 @@ fun OfflineLanguageTools(
     var downloadingVoice by remember { mutableStateOf(false) }
     var speechProgress by remember { mutableFloatStateOf(0f) }
     var voiceProgress by remember { mutableFloatStateOf(0f) }
+    var speakerModelReady by remember { mutableStateOf(false) }
+    var downloadingSpeakerModel by remember { mutableStateOf(false) }
+    var speakerModelProgress by remember { mutableFloatStateOf(0f) }
+    var speakerModelStatus by remember { mutableStateOf("موتور تشخیص هویت گوینده هنوز نصب نشده است.") }
     val translationDownloaded = remember { mutableStateMapOf<String, Boolean>() }
     // Reuse ML Kit translators between phrases; creating/closing one per phrase adds avoidable latency.
     val translatorCache = remember { mutableMapOf<String, Translator>() }
@@ -248,6 +274,7 @@ fun OfflineLanguageTools(
     }
 
     fun whisperFilesDir(): File = File(context.filesDir, WHISPER_DIR)
+    val speakerDiarizer = remember { SpeakerDiarizationEngine(context) }
     fun voiceFilesDir(): File = persianVoiceDir(context, selectedVoiceId)
     fun isPersianVoiceInstalled(voiceId: String): Boolean {
         val dir = persianVoiceDir(context, voiceId)
@@ -264,6 +291,8 @@ fun OfflineLanguageTools(
         speechSpeed = prefs.getFloat("offline_speech_speed", 0.90f).coerceIn(0.80f, 1.15f)
         speechPauseMs = prefs.getInt("offline_speech_pause_ms", 300).coerceIn(0, 700)
         selectedVoiceId = prefs.getString("offline_persian_voice", "gyro")?.takeIf { it in PERSIAN_VOICE_IDS } ?: "gyro"
+        speakerModelReady = speakerDiarizer.isInstalled()
+        if (speakerModelReady) speakerModelStatus = "✓ موتور تشخیص گوینده از قبل روی دستگاه نصب است."
     }
 
     LaunchedEffect(geminiEnabled, geminiKeys) {
@@ -703,6 +732,10 @@ fun OfflineLanguageTools(
 
     suspend fun startOfflineLoop(language: SpeechLanguage) = coroutineScope {
         val (newRecognizer, newTts) = loadEngines(language)
+        val alternateVoiceId = if (selectedVoiceId == "mana") "gyro" else "mana"
+        val alternateTts = if (isPersianVoiceInstalled(alternateVoiceId)) {
+            runCatching { createPersianTtsEngine(context, alternateVoiceId) }.getOrNull()
+        } else null
         recognizer = newRecognizer
         tts = newTts
         speechStatus = "Whisper ${if (smallModelReady && runCatching { val m = android.app.ActivityManager.MemoryInfo(); (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(m); m.totalMem >= 5_500L * 1024L * 1024L }.getOrDefault(false)) "Small" else "Base"} آفلاین فعال است (${language.title})؛ ورودی از صدای خود پخش‌کننده است."
@@ -723,7 +756,8 @@ fun OfflineLanguageTools(
         // Bounded low-latency stages: ASR, translation/TTS generation, and playback
         // run independently so the next sentence can be prepared while the current one plays.
         // A small queue prevents old translated sentences from being dubbed after the live scene has moved on.
-        val recognizedQueue = Channel<String>(capacity = 12, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        data class RecognizedSpeech(val text: String, val voiceClass: SpeakerDiarizationEngine.VoiceClass)
+        val recognizedQueue = Channel<RecognizedSpeech>(capacity = 12, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         data class SpeechSegment(val samples: FloatArray, val sampleRate: Int)
         // Keep at most one waiting dub segment; stale speech is worse than a dropped segment on live TV.
         val speechQueue = Channel<SpeechSegment>(capacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -736,15 +770,28 @@ fun OfflineLanguageTools(
             // is actually complete, otherwise the dub outputs chopped half-sentences.
             val pending = StringBuilder()
             var pendingSince = 0L
+            var pendingVoiceClass = SpeakerDiarizationEngine.VoiceClass.UNKNOWN
             fun flushPending() {
                 val text = pending.toString().trim()
                 pending.clear()
                 pendingSince = 0L
-                if (text.isNotBlank()) recognizedQueue.trySend(text)
+                if (text.isNotBlank()) recognizedQueue.trySend(RecognizedSpeech(text, pendingVoiceClass))
+                pendingVoiceClass = SpeakerDiarizationEngine.VoiceClass.UNKNOWN
             }
             for (audio in phraseQueue) {
                 processing = true
                 try {
+                    var phraseVoiceClass = SpeakerDiarizationEngine.VoiceClass.UNKNOWN
+                    if (speakerDiarizer.isInstalled()) {
+                        runCatching {
+                            val turns = speakerDiarizer.process(audio)
+                            val dominant = turns.maxByOrNull { it.endSeconds - it.startSeconds }
+                            phraseVoiceClass = dominant?.voiceClass ?: SpeakerDiarizationEngine.VoiceClass.UNKNOWN
+                            if (dominant != null) {
+                                speakerModelStatus = "گوینده ${dominant.speakerId + 1} · ${when (dominant.voiceClass) { SpeakerDiarizationEngine.VoiceClass.MALE -> "مردانه"; SpeakerDiarizationEngine.VoiceClass.FEMALE -> "زنانه"; else -> "نامشخص" }} · اطمینان ${(dominant.confidence * 100).toInt()}٪"
+                            }
+                        }.onFailure { speakerModelStatus = "تشخیص گوینده موقتاً ناموفق بود؛ صدای پیش‌فرض استفاده می‌شود." }
+                    }
                     // Keep fragments together while Whisper is still decoding adjacent
                     // VAD windows. Flushing here used to split ordinary sentences
                     // whenever ASR took longer than 1.2 seconds on a phone.
@@ -794,7 +841,15 @@ fun OfflineLanguageTools(
                             lastAcceptedText = normalized
                             lastRawText = cleaned
                             lastAcceptedAt = now
-                            if (pending.isEmpty()) pendingSince = now
+                            if (pending.isNotEmpty() && phraseVoiceClass != SpeakerDiarizationEngine.VoiceClass.UNKNOWN &&
+                                pendingVoiceClass != SpeakerDiarizationEngine.VoiceClass.UNKNOWN &&
+                                phraseVoiceClass != pendingVoiceClass) flushPending()
+                            if (pending.isEmpty()) {
+                                pendingSince = now
+                                pendingVoiceClass = phraseVoiceClass
+                            } else if (pendingVoiceClass == SpeakerDiarizationEngine.VoiceClass.UNKNOWN) {
+                                pendingVoiceClass = phraseVoiceClass
+                            }
                             if (pending.isNotEmpty()) pending.append(' ')
                             pending.append(cleaned.trim())
                             val buffered = pending.toString()
@@ -827,13 +882,19 @@ fun OfflineLanguageTools(
             }
         }
         val dubbingWorker = launch(Dispatchers.Default) {
-            for (text in recognizedQueue) {
+            for (recognized in recognizedQueue) {
                 try {
+                    val text = recognized.text
                     recognizedText = text
                     val translated = translateOfflineSmart(text, language)
                     translatedText = translated
                     onGeminiTranscript(text, translated)
-                    val (samples, rate) = generatePersianAudio(translated, newTts)
+                    val selectedSpeakerEngine = when (recognized.voiceClass) {
+                        SpeakerDiarizationEngine.VoiceClass.FEMALE -> if (selectedVoiceId == "mana") newTts else (alternateTts ?: newTts)
+                        SpeakerDiarizationEngine.VoiceClass.MALE -> if (selectedVoiceId == "mana") (alternateTts ?: newTts) else newTts
+                        SpeakerDiarizationEngine.VoiceClass.UNKNOWN -> newTts
+                    }
+                    val (samples, rate) = generatePersianAudio(translated, selectedSpeakerEngine)
                     if (samples.isNotEmpty()) speechQueue.trySend(SpeechSegment(samples, rate))
                     status = "ترجمه آماده شد؛ صداسازی و پخش در صف کم‌تأخیر انجام می‌شود."
                 } catch (cancelled: CancellationException) {
@@ -951,6 +1012,7 @@ fun OfflineLanguageTools(
             processing = false
             try { newRecognizer.release() } catch (_: Exception) { }
             try { newTts.release() } catch (_: Exception) { }
+            try { alternateTts?.release() } catch (_: Exception) { }
             if (recognizer === newRecognizer) recognizer = null
             if (tts === newTts) tts = null
         }
@@ -1019,39 +1081,114 @@ fun OfflineLanguageTools(
         installStage.deleteRecursively(); archive.delete(); staging.deleteRecursively()
     }
 
+    suspend fun downloadSpeakerModels() = withContext(Dispatchers.IO) {
+        val root = File(context.filesDir, SpeakerDiarizationEngine.MODEL_DIR)
+        val staging = File(context.filesDir, "${SpeakerDiarizationEngine.MODEL_DIR}-staging")
+        staging.deleteRecursively(); staging.mkdirs()
+        val archive = File(context.cacheDir, "sherpa-pyannote-segmentation.tar.bz2")
+        val archiveStage = File(context.filesDir, "safa-speaker-segmentation-unpack")
+        archiveStage.deleteRecursively(); archiveStage.mkdirs()
+        downloadFile(SpeakerDiarizationEngine.SEGMENTATION_URL, archive) { done, total ->
+            speakerModelProgress = if (total > 0) (0.45f * done.toFloat() / total).coerceIn(0f, 0.45f) else 0f
+        }
+        speakerModelStatus = "در حال استخراج مدل تفکیک گفتار…"
+        extractTarBz2(archive, archiveStage) { name, bytes ->
+            speakerModelStatus = "استخراج مدل گوینده: $name (${bytes / (1024 * 1024)} مگابایت)"
+        }
+        val segmentationModel = archiveStage.walkTopDown().firstOrNull { it.name == "model.onnx" }
+            ?: error("مدل segmentation در بسته دانلودشده پیدا نشد.")
+        val segDir = File(staging, "segmentation"); segDir.mkdirs()
+        segmentationModel.copyTo(File(segDir, "model.onnx"), overwrite = true)
+        require(File(segDir, "model.onnx").length() > 1_000_000) { "مدل تفکیک گفتار ناقص است." }
+        speakerModelProgress = 0.48f
+        val embedding = File(staging, "speaker-embedding.onnx")
+        downloadFile(SpeakerDiarizationEngine.EMBEDDING_URL, embedding) { done, total ->
+            speakerModelProgress = 0.48f + if (total > 0) (0.48f * done.toFloat() / total).coerceIn(0f, 0.48f) else 0f
+        }
+        require(embedding.length() > 10_000_000) { "مدل هویت‌سنج گوینده ناقص دانلود شده است." }
+        val install = File(context.filesDir, "${SpeakerDiarizationEngine.MODEL_DIR}-installing")
+        install.deleteRecursively(); staging.copyRecursively(install, overwrite = true)
+        require(File(install, "segmentation/model.onnx").length() > 1_000_000 &&
+            File(install, "speaker-embedding.onnx").length() > 10_000_000) { "اعتبارسنجی مدل تشخیص گوینده ناموفق بود." }
+        installDirectoryAtomically(install, root)
+        archive.delete(); archiveStage.deleteRecursively(); staging.deleteRecursively()
+    }
+
     suspend fun downloadPersianVoice(voiceId: String = selectedVoiceId) = withContext(Dispatchers.IO) {
         require(voiceId in PERSIAN_VOICE_IDS) { "مدل صدای فارسی پشتیبانی نمی‌شود." }
         val modelDirName = if (voiceId == "gyro") PERSIAN_TTS_DIR else "vits-piper-fa_IR-$voiceId-medium"
         val modelFileName = persianVoiceModelName(voiceId)
         val destination = persianVoiceDir(context, voiceId)
-        val archive = File(context.cacheDir, "$modelDirName.tar.bz2")
-        val staging = File(context.filesDir, "$modelDirName-staging")
-        staging.deleteRecursively(); staging.mkdirs()
-        downloadFile("https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$modelDirName.tar.bz2", archive) { done, total ->
-            voiceProgress = if (total > 0) (0.82f * done.toFloat() / total).coerceIn(0f, 0.82f) else 0f
-        }
-        voiceProgress = 0.86f
-        voiceStatus = "دانلود کامل شد؛ در حال استخراج صدای ${voiceId.uppercase()}…"
-        extractTarBz2(archive, staging) { name, bytes -> voiceStatus = "در حال استخراج Piper/${voiceId.uppercase()}: $name (${bytes / (1024 * 1024)} مگابایت)" }
-        voiceProgress = 0.92f
-        val model = staging.walkTopDown().firstOrNull { it.name == modelFileName }
-            ?: error("فایل صدای ${voiceId.uppercase()} در بسته دانلودشده پیدا نشد")
-        val source = model.parentFile ?: error("پوشه صدای فارسی نامعتبر است")
-        require(File(source, modelFileName).length() > 1_000_000 &&
-            File(source, "tokens.txt").length() > 100 &&
-            File(source, "espeak-ng-data").isDirectory && File(source, "espeak-ng-data").list()?.isNotEmpty() == true) {
-            "بسته صدای فارسی ناقص است؛ فایل مدل، tokens یا داده‌های eSpeak موجود نیست."
-        }
-        voiceProgress = 0.96f
-        voiceStatus = "فایل‌های Piper معتبرند؛ در حال نصب نهایی صدای ${voiceId.uppercase()}…"
         val installStage = File(context.filesDir, "$modelDirName-installing")
         installStage.deleteRecursively()
-        source.copyRecursively(installStage, overwrite = true)
+        installStage.mkdirs()
+        if (voiceId == "mana") {
+            // Mana is a Persian Piper ONNX voice published under MIT; unlike the
+            // official Piper bundle it is distributed as model + JSON metadata.
+            val model = File(installStage, MANA_MODEL_FILE)
+            val config = File(installStage, MANA_CONFIG_FILE)
+            downloadFile("https://huggingface.co/MahtaFetrat/Mana-Persian-Piper/resolve/d7ec7b55362a11c2b79907188bd6e71acc19d9b0/fa_IR-mana-medium.onnx", model) { done, total ->
+                voiceProgress = if (total > 0) (0.72f * done.toFloat() / total).coerceIn(0f, 0.72f) else 0f
+            }
+            downloadFile("https://huggingface.co/MahtaFetrat/Mana-Persian-Piper/resolve/cafdcbdb455e4a9ab2ef18dccb3e21dce6a25ee9/fa_IR-mana-medium.onnx.json", config) { done, total ->
+                voiceProgress = 0.72f + if (total > 0) (0.08f * done.toFloat() / total).coerceIn(0f, 0.08f) else 0f
+            }
+            require(model.length() > 50_000_000 && config.length() > 2_000) {
+                "دانلود مدل صدای Mana ناقص است."
+            }
+            // Piper metadata defines the exact phoneme-id table expected by the ONNX graph.
+            val metadata = org.json.JSONObject(config.readText())
+            val ids = metadata.getJSONObject("phoneme_id_map")
+            val tokenById = sortedMapOf<Int, String>()
+            val keys = ids.keys()
+            while (keys.hasNext()) {
+                val token = keys.next()
+                val values = ids.optJSONArray(token) ?: continue
+                for (i in 0 until values.length()) {
+                    val id = values.optInt(i, -1)
+                    if (id >= 0) tokenById.putIfAbsent(id, token)
+                }
+            }
+            require(tokenById.isNotEmpty() && tokenById.keys.first() == 0) {
+                "جدول واج‌های مدل Mana معتبر نیست."
+            }
+            File(installStage, "tokens.txt").bufferedWriter().use { out ->
+                for ((id, token) in tokenById) out.append(token).append(' ').append(id.toString()).append('\n')
+            }
+            // Reuse the app's local Persian eSpeak data; no network dependency at synthesis time.
+            val gyroData = File(persianVoiceDir(context, "gyro"), "espeak-ng-data")
+            require(gyroData.isDirectory && gyroData.list()?.isNotEmpty() == true) {
+                "برای نصب صدای Mana ابتدا صدای Gyro را یک‌بار نصب کنید تا داده‌های فارسی eSpeak آماده شود."
+            }
+            gyroData.copyRecursively(File(installStage, "espeak-ng-data"), overwrite = true)
+        } else {
+            val archive = File(context.cacheDir, "$modelDirName.tar.bz2")
+            val staging = File(context.filesDir, "$modelDirName-staging")
+            staging.deleteRecursively(); staging.mkdirs()
+            downloadFile("https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$modelDirName.tar.bz2", archive) { done, total ->
+                voiceProgress = if (total > 0) (0.82f * done.toFloat() / total).coerceIn(0f, 0.82f) else 0f
+            }
+            voiceProgress = 0.86f
+            voiceStatus = "دانلود کامل شد؛ در حال استخراج صدای ${voiceId.uppercase()}…"
+            extractTarBz2(archive, staging) { name, bytes -> voiceStatus = "در حال استخراج Piper/${voiceId.uppercase()}: $name (${bytes / (1024 * 1024)} مگابایت)" }
+            val model = staging.walkTopDown().firstOrNull { it.name == modelFileName }
+                ?: error("فایل صدای ${voiceId.uppercase()} در بسته دانلودشده پیدا نشد")
+            val source = model.parentFile ?: error("پوشه صدای فارسی نامعتبر است")
+            require(File(source, modelFileName).length() > 1_000_000 &&
+                File(source, "tokens.txt").length() > 100 &&
+                File(source, "espeak-ng-data").isDirectory && File(source, "espeak-ng-data").list()?.isNotEmpty() == true) {
+                "بسته صدای فارسی ناقص است؛ فایل مدل، tokens یا داده‌های eSpeak موجود نیست."
+            }
+            source.copyRecursively(installStage, overwrite = true)
+            archive.delete(); staging.deleteRecursively()
+        }
+        voiceProgress = 0.96f
         require(File(installStage, modelFileName).length() > 1_000_000 &&
             File(installStage, "tokens.txt").length() > 100 &&
-            File(installStage, "espeak-ng-data").list()?.isNotEmpty() == true) { "اعتبارسنجی صدای فارسی ناموفق بود." }
+            File(installStage, "espeak-ng-data").list()?.isNotEmpty() == true) {
+            "اعتبارسنجی صدای فارسی ناموفق بود."
+        }
         installDirectoryAtomically(installStage, destination)
-        archive.delete(); staging.deleteRecursively()
     }
 
     LaunchedEffect(offlineDub, selected, selectedVoiceId, modelReady, voiceReady) {
@@ -1394,9 +1531,9 @@ fun OfflineLanguageTools(
         }
         HorizontalDivider(color = OfflineGold.copy(alpha = .5f))
         Text("۲) انتخاب صدای دوبله فارسی (کاملاً محلی)", color = OfflineGold, fontSize = 14.sp)
-        Text("Gyro موتور اصلی و پیش‌فرض باقی می‌ماند. Ganji و Amir مدل‌های مستقل Piper هستند و هرکدام جداگانه دانلود می‌شوند.", color = OfflineSoft, fontSize = 12.sp)
+        Text("Gyro، Ganji و Amir صداهای مردانه‌اند. Mana یک صدای زن فارسی Piper است و جداگانه دریافت می‌شود؛ پس از نصب، تولید گفتار آن کاملاً روی دستگاه و بدون اینترنت انجام می‌شود.", color = OfflineSoft, fontSize = 12.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-            listOf("gyro" to "Gyro", "ganji" to "Ganji", "amir" to "Amir").forEach { (id, title) ->
+            listOf("gyro" to "Gyro ♂", "ganji" to "Ganji ♂", "amir" to "Amir ♂", "mana" to "Mana ♀").forEach { (id, title) ->
                 FilterChip(
                     selected = selectedVoiceId == id,
                     onClick = {
@@ -1456,6 +1593,29 @@ fun OfflineLanguageTools(
             else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             Text(if (voiceProgress > 0f) if (voiceProgress < 0.82f) "دریافت صدای ${selectedVoiceId.uppercase()}: ${(voiceProgress / 0.82f * 100).toInt()}٪" else if (voiceProgress < 0.96f) "استخراج فایل‌های Piper؛ ممکن است چند دقیقه طول بکشد…" else "انتقال امن و نصب نهایی صدای انتخاب‌شده…" else "در حال دانلود صدای انتخاب‌شده…", color = OfflineGold, fontSize = 14.sp)
         }
+        HorizontalDivider(color = OfflineGold.copy(alpha = .5f))
+        Text("۳) موتور هوشمند تشخیص هویت گوینده و تفکیک صدا", color = OfflineGold, fontSize = 14.sp)
+        Text("مدل محلی Pyannote + ERes2Net روی دستگاه اجرا می‌شود. تشخیص زیر و بمی صدا برای انتخاب صدای زن/مرد تخمینی است؛ صداهای مبهم با حالت خودکار/پیش‌فرض پردازش می‌شوند.", color = OfflineSoft, fontSize = 11.sp)
+        Text(speakerModelStatus, color = OfflineSoft, fontSize = 11.sp)
+        Button(enabled = !downloadingSpeakerModel && !listening, onClick = {
+            scope.launch {
+                downloadingSpeakerModel = true; speakerModelProgress = 0f
+                speakerModelStatus = "در حال دریافت مدل‌های تشخیص هویت گوینده…"
+                try {
+                    downloadSpeakerModels()
+                    speakerModelReady = speakerDiarizer.isInstalled()
+                    speakerModelProgress = 1f
+                    speakerModelStatus = if (speakerModelReady) "✓ موتور تشخیص گوینده روی دستگاه نصب شد." else "نصب مدل کامل نشد."
+                } catch (e: Exception) {
+                    speakerModelStatus = "دانلود موتور گوینده ناموفق بود: ${e.localizedMessage ?: "خطا"}"
+                } finally { downloadingSpeakerModel = false }
+            }
+        }, modifier = Modifier.fillMaxWidth()) {
+            Icon(if (speakerModelReady) Icons.Default.CheckCircle else Icons.Default.Download, null)
+            Spacer(Modifier.width(6.dp))
+            Text(if (downloadingSpeakerModel) "در حال دریافت مدل تشخیص گوینده…" else if (speakerModelReady) "به‌روزرسانی موتور تشخیص گوینده" else "دانلود موتور تشخیص گوینده")
+        }
+        if (downloadingSpeakerModel) LinearProgressIndicator(progress = { speakerModelProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
         HorizontalDivider(color = OfflineGold.copy(alpha = .5f))
         Text("دانلود زبان‌های ترجمه به فارسی", color = OfflineGold, fontSize = 14.sp)
         Text("این بخش همان Google ML Kit فعلی پروژه است؛ مدل ترجمه برای استفادهٔ بعدی آفلاین دانلود می‌شود.", color = OfflineSoft, fontSize = 14.sp)

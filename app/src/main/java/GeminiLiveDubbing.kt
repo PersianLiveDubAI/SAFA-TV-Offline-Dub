@@ -61,11 +61,11 @@ class GeminiLiveDubbing(
     @Volatile private var activeTrack: AudioTrack? = null
     @Volatile private var activeModel: String = TRANSLATE_MODEL
     // Bounded queues favor current live speech over delayed audio from an earlier scene.
-    private val inputQueue = ArrayBlockingQueue<ShortArray>(18)
+    private val inputQueue = ArrayBlockingQueue<ShortArray>(24)
     // A full translated sentence is several chunks of PCM (24 kHz, ~200ms each).
-    // 8 slots dropped chunks mid-sentence; 96 slots hid latency. 24 slots hold
-    // roughly 2-3 seconds of audio: no cut words, and stale audio is dropped.
-    private val outputQueue = ArrayBlockingQueue<ByteArray>(24)
+    // Keep a bounded 32-chunk jitter buffer: larger than the previous 24-slot
+    // queue to absorb short network bursts without allowing unbounded latency.
+    private val outputQueue = ArrayBlockingQueue<ByteArray>(32)
 
     private val inputWorker = Thread({ sendInputLoop() }, "Safa-LiveTranslate-Input").apply {
         isDaemon = true
