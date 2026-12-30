@@ -50,6 +50,7 @@ import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -344,34 +345,55 @@ fun OfflineLanguageTools(
         var lastFailure: Exception? = null
         val keyFailureDetails = mutableListOf<String>()
         activeGeminiKeyIndex = -1
-        geminiKeyStates.indices.forEach { geminiKeyStates[it] = if (it < geminiKeys.size) "idle" else "empty" }
-        for ((keyIndex, candidateKey) in geminiKeys.withIndex()) {
-            geminiKeyStates[keyIndex] = "testing"
-            val candidateSession = GeminiLiveDubbing(
-                apiKey = candidateKey,
-                onStatus = statusCallback,
-                onTranscript = transcriptCallback,
-                initialOutputVolume = onlineDubVolume
-            )
-            try {
-                geminiKeyStatus = "در حال آزمایش کلید AI شماره ${keyIndex + 1} از ${geminiKeys.size}…"
+        var attempt = 0
+        var retryNetwork = true
+        while (connectedSession == null && attempt < 5 && retryNetwork) {
+            geminiKeyStates.indices.forEach { geminiKeyStates[it] = if (it < geminiKeys.size) "idle" else "empty" }
+            for ((keyIndex, candidateKey) in geminiKeys.withIndex()) {
+                geminiKeyStates[keyIndex] = "testing"
+                val candidateSession = GeminiLiveDubbing(
+                    apiKey = candidateKey,
+                    onStatus = statusCallback,
+                    onTranscript = transcriptCallback,
+                    initialOutputVolume = onlineDubVolume
+                )
+                try {
+                    geminiKeyStatus = if (attempt == 0)
+                        "در حال آزمایش کلید AI شماره ${keyIndex + 1} از ${geminiKeys.size}…"
+                    else "تلاش مجدد شبکه ${attempt + 1} از 5؛ کلید ${keyIndex + 1}…"
+                    status = geminiKeyStatus
+                    candidateSession.connect()
+                    connectedSession = candidateSession
+                    activeGeminiKeyIndex = keyIndex
+                    geminiKeyStates[keyIndex] = "connected"
+                    geminiKeyStatus = "اتصال با کلید شماره ${keyIndex + 1} موفق شد؛ دوبله زنده فعال است."
+                    break
+                } catch (cancelled: CancellationException) {
+                    candidateSession.close()
+                    throw cancelled
+                } catch (e: Exception) {
+                    candidateSession.close()
+                    lastFailure = e
+                    val detail = e.localizedMessage ?: "خطای نامشخص"
+                    keyFailureDetails += "کلید ${keyIndex + 1}: $detail"
+                    geminiKeyStates[keyIndex] = "failed"
+                    if (detail.contains("Gemini HTTP 400", true) ||
+                        detail.contains("Gemini HTTP 401", true) ||
+                        detail.contains("Gemini HTTP 403", true) ||
+                        detail.contains("Gemini HTTP 404", true) ||
+                        detail.contains("Gemini HTTP 429", true) ||
+                        detail.contains("PERMISSION_DENIED", true)) {
+                        retryNetwork = false
+                    }
+                }
+                if (connectedSession != null) break
+            }
+            if (connectedSession == null && retryNetwork && attempt < 4) {
+                attempt++
+                val waitMs = when (attempt) { 1 -> 1_000L; 2 -> 2_000L; 3 -> 4_000L; else -> 8_000L }
+                geminiKeyStatus = "اتصال شبکه برقرار نشد؛ تلاش مجدد خودکار تا ${attempt + 1} از 5…"
                 status = geminiKeyStatus
-                candidateSession.connect()
-                connectedSession = candidateSession
-                activeGeminiKeyIndex = keyIndex
-                geminiKeyStates[keyIndex] = "connected"
-                geminiKeyStatus = "اتصال با کلید شماره ${keyIndex + 1} موفق شد؛ دوبله زنده فعال است."
-                break
-            } catch (cancelled: CancellationException) {
-                candidateSession.close()
-                throw cancelled
-            } catch (e: Exception) {
-                candidateSession.close()
-                lastFailure = e
-                keyFailureDetails += "کلید ${keyIndex + 1}: ${e.localizedMessage ?: "خطای نامشخص"}"
-                geminiKeyStates[keyIndex] = "failed"
-                geminiKeyStatus = "کلید شماره ${keyIndex + 1} وصل نشد؛ کلید بعدی به‌صورت خودکار امتحان می‌شود…"
-                status = geminiKeyStatus
+                delay(waitMs)
             }
         }
         val session = connectedSession
@@ -387,8 +409,8 @@ fun OfflineLanguageTools(
                 "DNS گوشی سرور Gemini را پیدا نکرد؛ اینترنت، DNS خصوصی یا VPN را بررسی کنید. همه کلیدهای ذخیره‌شده محفوظ هستند."
             else "اتصال با همه کلیدهای ذخیره‌شده ناموفق بود. آخرین خطا: $detail" +
                 if (keyFailureDetails.isNotEmpty()) "\n" + keyFailureDetails.takeLast(4).joinToString("\n") else ""
-            useGemini = false
-            onGeminiToggle(false)
+            // Keep the user's requested Live switch enabled. A later toggle or
+            // network retry can reconnect without silently changing preferences.
             onGeminiStateChange(geminiKeys.isNotEmpty(), false, geminiKeyStatus)
         }
     }
@@ -1379,7 +1401,7 @@ fun OfflineLanguageTools(
                 }
             },
             enabled = geminiKeys.isNotEmpty() && !testingOfflineAi
-        ) { Text(if (testingOfflineAi) "در حال آزمایش دوبله آفلاین…" else "آزمایش هوش مصنوعی دوبله آفلاین") }
+        ) { Text(if (testingOfflineAi) "در حال آزمایش دوبله آفلاین…" else "آزمایش کمک ابری دوبله آفلاین (نیازمند اینترنت)") }
         Text(offlineAiTestStatus, color = OfflineSoft, fontSize = 12.sp)
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text("اتصال دوبله زنده Gemini Live (نیازمند اینترنت)", color = OfflineSoft, modifier = Modifier.weight(1f), fontSize = 13.sp)
