@@ -36,12 +36,21 @@ internal fun summarizeGeminiHttpError(statusCode: Int, responseBody: String): St
         .replace(Regex("(?is)<[^>]+>"), " ")
         .replace("&nbsp;", " ").replace("&amp;", "&")
         .replace(Regex("\\s+"), " ").trim()
-    val detail = jsonMessage.ifBlank { htmlTitle.ifBlank { plainText.take(280) } }
-        .ifBlank { "پاسخ خطای خالی از سرور" }
+    val isHtmlErrorPage = body.contains("<html", ignoreCase = true) ||
+        body.contains("<!doctype html", ignoreCase = true)
+    val detail = when {
+        jsonMessage.isNotBlank() -> jsonMessage
+        isHtmlErrorPage -> htmlTitle.ifBlank { "صفحه HTML خطای سرور به‌جای پاسخ JSON دریافت شد" }
+        else -> plainText.take(280).ifBlank { "پاسخ خطای خالی از سرور" }
+    }
     val hint = when (statusCode) {
         400 -> "ساختار درخواست یا نام مدل را بررسی کنید."
         401 -> "کلید API معتبر نیست یا غیرفعال شده است؛ کلید AI Studio را بررسی کنید."
-        403 -> "دسترسی از سمت Google رد شده است؛ محدودیت پروژه/کلید، فعال بودن Gemini API، وضعیت حساب و دسترسی مدل را در AI Studio بررسی کنید. این مورد با تغییر کد برنامه به‌تنهایی رفع نمی‌شود."
+        403 -> if (isHtmlErrorPage) {
+            "گوگل به‌جای پاسخ API یک صفحه HTML با خطای 403 برگردانده است؛ این معمولاً به محدودیت کلید/پروژه، محدودیت منطقه‌ای یا مسدودشدن درخواست در مسیر شبکه مربوط است. کلید را در AI Studio بررسی کنید و همان درخواست را با شبکه دیگری آزمایش کنید؛ تغییر مکرر کلید بدون بررسی محدودیت‌ها کافی نیست."
+        } else {
+            "دسترسی از سمت Google رد شده است؛ محدودیت پروژه/کلید، فعال بودن Gemini API، وضعیت حساب و دسترسی مدل را در AI Studio بررسی کنید. این مورد با تغییر کد برنامه به‌تنهایی رفع نمی‌شود."
+        }
         404 -> "مدل یا مسیر API برای این پروژه در دسترس نیست؛ مدل‌های مجاز پروژه را بررسی کنید."
         429 -> "سهمیه یا محدودیت نرخ درخواست‌ها پر شده است."
         500, 502, 503, 504 -> "سرویس Google یا واسط موقتاً در دسترس نیست؛ اتصال مجدد انجام می‌شود."
@@ -64,9 +73,9 @@ class GeminiLiveDubbing(
     private val proxyToken: String = BuildConfig.GEMINI_PROXY_TOKEN
 ) {
     companion object {
-        // Current documented Gemini Developer API Live model.
-        // Keep this aligned with Google's WebSocket quickstart model identifier.
-        private const val LIVE_MODEL = "models/gemini-3.8-live"
+        // Current Gemini Developer API Live model for the legacy BidiGenerateContent WebSocket.
+        // Keep this aligned with Google's supported Gemini Developer API model list.
+        private const val LIVE_MODEL = "models/gemini-4-live"
         private const val INPUT_RATE = 16_000
         private const val OUTPUT_RATE = 24_000
         private const val INPUT_CHUNK_SAMPLES = INPUT_RATE / 10 // 100 ms

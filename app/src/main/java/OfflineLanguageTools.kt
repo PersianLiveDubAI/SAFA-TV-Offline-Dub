@@ -1617,7 +1617,7 @@ fun OfflineLanguageTools(
         }
         HorizontalDivider(color = OfflineGold.copy(alpha = .5f))
         Text("۳) موتور هوشمند تشخیص هویت گوینده و تفکیک صدا", color = OfflineGold, fontSize = 14.sp)
-        Text("مدل محلی Pyannote + ERes2Net روی دستگاه اجرا می‌شود. تشخیص زیر و بمی صدا برای انتخاب صدای زن/مرد تخمینی است؛ صداهای مبهم با حالت خودکار/پیش‌فرض پردازش می‌شوند.", color = OfflineSoft, fontSize = 11.sp)
+        Text("مدل محلی Pyannote + ERes2Net روی دستگاه اجرا می‌شود. با گزینه نصب/ارتقا، مدل‌های تشخیص گوینده دوباره دریافت و جایگزین می‌شوند. تشخیص زیر و بمی صدا برای انتخاب صدای زن/مرد تخمینی است؛ صداهای مبهم با حالت خودکار/پیش‌فرض پردازش می‌شوند.", color = OfflineSoft, fontSize = 11.sp)
         Text(speakerModelStatus, color = OfflineSoft, fontSize = 11.sp)
         Button(enabled = !downloadingSpeakerModel && !listening, onClick = {
             scope.launch {
@@ -1635,7 +1635,7 @@ fun OfflineLanguageTools(
         }, modifier = Modifier.fillMaxWidth()) {
             Icon(if (speakerModelReady) Icons.Default.CheckCircle else Icons.Default.Download, null)
             Spacer(Modifier.width(6.dp))
-            Text(if (downloadingSpeakerModel) "در حال دریافت مدل تشخیص گوینده…" else if (speakerModelReady) "به‌روزرسانی موتور تشخیص گوینده" else "دانلود موتور تشخیص گوینده")
+            Text(if (downloadingSpeakerModel) "در حال دریافت مدل تشخیص گوینده…" else if (speakerModelReady) "به‌روزرسانی موتور تشخیص گوینده" else "نصب و ارتقای موتور تشخیص هویت گوینده")
         }
         if (downloadingSpeakerModel) LinearProgressIndicator(progress = { speakerModelProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
         HorizontalDivider(color = OfflineGold.copy(alpha = .5f))
