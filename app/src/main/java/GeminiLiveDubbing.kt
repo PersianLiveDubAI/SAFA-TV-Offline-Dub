@@ -35,13 +35,12 @@ class GeminiLiveDubbing(
     private val proxyToken: String = BuildConfig.GEMINI_PROXY_TOKEN
 ) {
     companion object {
-        // Purpose-built continuous speech-to-speech translation model. It translates
-        // as the speaker talks instead of waiting for turn detection, which removes
-        // most of the pause of a conversational Live model.
-        private const val TRANSLATE_MODEL = "models/gemini-4-live-translate"
-        // Fallback for keys/projects that cannot use the translation model (it is
-        // audio-input-only and is rejected by some tiers).
-        private const val FALLBACK_MODEL = "models/gemini-live-1"
+        // API-key-compatible conversational Live model. The translation task is
+        // specified in systemInstruction; do not use the Vertex-only Live Translate model.
+        private const val TRANSLATE_MODEL = "models/gemini-3.8-live"
+        // Supported Gemini Live native-audio fallback for projects where the primary
+        // Live model is not enabled.
+        private const val FALLBACK_MODEL = "models/gemini-live-2.5-flash-native-audio"
         private const val INPUT_RATE = 16_000
         private const val OUTPUT_RATE = 24_000
         private const val INPUT_CHUNK_SAMPLES = INPUT_RATE / 10 // 100 ms
@@ -138,55 +137,37 @@ class GeminiLiveDubbing(
                 onStatus("سوکت برقرار شد؛ در انتظار تأیید setupComplete از Gemini…")
                 val instructionText =
                     "You are a professional live speech translator and Persian dubbing voice. " +
-                    "Translate every incoming spoken utterance into idiomatic, natural spoken Iranian Persian. " +
-                    "Preserve all facts, intent, names, numbers, negation, emotion and speaker turns. " +
-                    "Do not summarize, omit clauses, invent details, explain, or add commentary. " +
-                    "Avoid repeating words or sentences unless the speaker genuinely repeats them. " +
-                    "Use concise, fluent spoken phrasing that is easy to say aloud, with natural Persian " +
-                    "word order and minimal filler. Keep the translation synchronized by completing " +
-                    "short utterances promptly; do not wait for long paragraphs."
+                    "Translate all incoming speech from any language into clear, natural contemporary Iranian Persian. " +
+                    "This is translation and dubbing, not a conversation: never answer the speaker. " +
+                    "Preserve meaning, names, numbers, negation, speaker intent, emotion and every important clause. " +
+                    "Do not summarize, omit, invent, explain, or add commentary. " +
+                    "Use complete, fluent spoken Persian sentences with natural word order and precise articulation. " +
+                    "Do not repeat translated phrases unless the source speaker repeats them. " +
+                    "Keep each utterance concise and synchronized, but never cut off its final words."
                 val systemInstruction = JSONObject()
                     .put("parts", JSONArray().put(JSONObject().put("text", instructionText)))
                 // Gemini Developer API Live setup: responseModalities is part
                 // of generationConfig, not a top-level setup field.
                 val generationConfig = JSONObject()
                     .put("responseModalities", JSONArray().put("AUDIO"))
-                if (model == TRANSLATE_MODEL) {
-                    // Protocol-level continuous translation: no turn detection, so the
-                    // model starts speaking while the source sentence is still going.
-                    generationConfig.put(
-                        "translationConfig",
-                        JSONObject()
-                            .put("targetLanguageCode", "fa")
-                            .put("echoTargetLanguage", false)
-                    )
-                }
                 val setupConfig = JSONObject()
                     .put("model", model)
                     .put("generationConfig", generationConfig)
                     .put("systemInstruction", systemInstruction)
                     .put("inputAudioTranscription", JSONObject())
                     .put("outputAudioTranscription", JSONObject())
-                // Default end-of-speech silence is ~1s, which is the main cause of the
-                // "very slow / long pause" feel. Shorten it so a finished sentence is
-                // translated immediately, and keep the start-of-speech sensitivity high
-                // so short utterances are not clipped.
+                // Gemini Developer API key sessions use conversational Live models.
+                // Gemini 4 Live Translate is a Vertex AI OAuth model and must not be
+                // sent through this x-goog-api-key / generativelanguage.googleapis.com relay.
                 val activityDetection = JSONObject()
                     .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                     .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
-                    .put("prefixPaddingMs", 60)
-                    .put("silenceDurationMs", 220)
-                if (model != TRANSLATE_MODEL) {
-                    // Only the conversational fallback uses turn detection; the
-                    // continuous translation model streams deltas without turns and
-                    // rejects settings it does not use.
-                    val realtimeInputConfig = JSONObject()
-                        .put("automaticActivityDetection", activityDetection)
-                        // A live dub must not cut the previous translated sentence when the
-                        // next original sentence starts; the queue stays at most 1-2 segments.
-                        .put("activityHandling", "NO_INTERRUPTION")
-                    setupConfig.put("realtimeInputConfig", realtimeInputConfig)
-                }
+                    .put("prefixPaddingMs", 120)
+                    .put("silenceDurationMs", 420)
+                val realtimeInputConfig = JSONObject()
+                    .put("automaticActivityDetection", activityDetection)
+                    .put("activityHandling", "NO_INTERRUPTION")
+                setupConfig.put("realtimeInputConfig", realtimeInputConfig)
                 val setup = JSONObject().put("setup", setupConfig)
                 if (!webSocket.send(setup.toString())) {
                     ready.completeExceptionally(IOException("ارسال تنظیمات نشست Gemini ناموفق بود."))
@@ -261,17 +242,21 @@ class GeminiLiveDubbing(
                     val parsed = runCatching { JSONObject(body) }.getOrNull()
                     val upstream = parsed?.optInt("upstreamStatus", 0) ?: 0
                     val upstreamDetail = parsed?.optString("detail").orEmpty()
+                    val likelyCause = parsed?.optString("likelyCause").orEmpty()
+                    val upstreamStatusText = parsed?.optString("upstreamStatusText").orEmpty()
                     val diagnosticId = parsed?.optString("diagnosticId").orEmpty()
                     val effectiveStatus = if (upstream > 0) upstream else http.code
-                    if (effectiveStatus in setOf(401, 403, 404, 429)) {
+                    if (effectiveStatus in setOf(400, 401, 403, 404, 429, 500, 502, 503)) {
                         val hint = when (effectiveStatus) {
+                            400 -> "درخواست یا تنظیمات نشست نامعتبر است؛ متن خطای Google را بررسی کنید."
                             401 -> "کلید API نامعتبر یا غیرفعال است؛ کلید AI Studio را بررسی کنید."
-                            403 -> "گوگل دسترسی را رد کرده است؛ محدودیت API key، فعال بودن Gemini API، منطقه/حساب و سهمیه پروژه را بررسی کنید. این خطا از خود Google است، نه قطع اینترنت گوشی."
-                            404 -> "مدل یا مسیر Live برای این API key در دسترس نیست."
-                            429 -> "سهمیه یا نرخ درخواست‌های Gemini تمام شده است؛ بعداً دوباره تلاش کنید."
+                            403 -> "گوگل دسترسی را رد کرده است؛ نوع احراز هویت، محدودیت کلید، فعال بودن API و دسترسی پروژه را بررسی کنید."
+                            404 -> "مدل یا مسیر Live برای این API در دسترس نیست."
+                            429 -> "سهمیه یا نرخ درخواست‌های Gemini تمام شده است."
+                            500, 502, 503 -> "سرویس بالادستی یا واسط موقتاً خطا داده است."
                             else -> "پاسخ ردشده از سرویس بالادستی Google."
                         }
-                        "Gemini HTTP $effectiveStatus: ${upstreamDetail.ifBlank { parsed?.optString("message").orEmpty().ifBlank { http.message } }}. $hint" +
+                        "Gemini HTTP $effectiveStatus: ${upstreamDetail.ifBlank { likelyCause.ifBlank { upstreamStatusText.ifBlank { parsed?.optString("message").orEmpty().ifBlank { http.message } } } }}. $hint" +
                             if (diagnosticId.isNotBlank()) " شناسه پیگیری: $diagnosticId" else ""
                     } else "HTTP ${http.code} ${http.message}" + if (body.isNotBlank()) ": $body" else ""
                 }.orEmpty()

@@ -199,7 +199,7 @@ fun OfflineLanguageTools(
     // It never enables or changes the Gemini Live/online dubbing switch.
     var aiTranslationAssist by remember { mutableStateOf(true) }
     // Cloud neural TTS is an independent OFFLINE-dubbing assist; it never touches Gemini Live.
-    var aiVoiceAssist by remember { mutableStateOf(true) }
+    var aiVoiceAssist by remember { mutableStateOf(false) }
     // Separate round-robin key cursor for offline text translation; never touches Gemini Live state.
     val offlineAiKeyCursor = remember { AtomicInteger(0) }
     val offlineAiVoiceKeyCursor = remember { AtomicInteger(0) }
@@ -229,8 +229,8 @@ fun OfflineLanguageTools(
     var voiceReady by remember { mutableStateOf(false) }
     var selectedVoiceId by remember { mutableStateOf("gyro") }
     var voiceMenuExpanded by remember { mutableStateOf(false) }
-    var speechSpeed by remember { mutableFloatStateOf(1.0f) }
-    var speechPauseMs by remember { mutableIntStateOf(180) }
+    var speechSpeed by remember { mutableFloatStateOf(0.90f) }
+    var speechPauseMs by remember { mutableIntStateOf(300) }
     var processing by remember { mutableStateOf(false) }
     var listening by remember { mutableStateOf(false) }
     var recognizer by remember { mutableStateOf<OfflineRecognizer?>(null) }
@@ -260,7 +260,10 @@ fun OfflineLanguageTools(
     LaunchedEffect(Unit) {
         val prefs = context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE)
         aiTranslationAssist = prefs.getBoolean("offline_ai_translation_assist", true)
-        aiVoiceAssist = prefs.getBoolean("offline_ai_voice_assist", true)
+        aiVoiceAssist = prefs.getBoolean("offline_ai_voice_assist", false)
+        speechSpeed = prefs.getFloat("offline_speech_speed", 0.90f).coerceIn(0.80f, 1.15f)
+        speechPauseMs = prefs.getInt("offline_speech_pause_ms", 300).coerceIn(0, 700)
+        selectedVoiceId = prefs.getString("offline_persian_voice", "gyro")?.takeIf { it in PERSIAN_VOICE_IDS } ?: "gyro"
     }
 
     LaunchedEffect(geminiEnabled, geminiKeys) {
@@ -310,6 +313,7 @@ fun OfflineLanguageTools(
         }
         var connectedSession: GeminiLiveDubbing? = null
         var lastFailure: Exception? = null
+        val keyFailureDetails = mutableListOf<String>()
         activeGeminiKeyIndex = -1
         geminiKeyStates.indices.forEach { geminiKeyStates[it] = if (it < geminiKeys.size) "idle" else "empty" }
         for ((keyIndex, candidateKey) in geminiKeys.withIndex()) {
@@ -335,6 +339,7 @@ fun OfflineLanguageTools(
             } catch (e: Exception) {
                 candidateSession.close()
                 lastFailure = e
+                keyFailureDetails += "کلید ${keyIndex + 1}: ${e.localizedMessage ?: "خطای نامشخص"}"
                 geminiKeyStates[keyIndex] = "failed"
                 geminiKeyStatus = "کلید شماره ${keyIndex + 1} وصل نشد؛ کلید بعدی به‌صورت خودکار امتحان می‌شود…"
                 status = geminiKeyStatus
@@ -351,7 +356,8 @@ fun OfflineLanguageTools(
             val detail = e.localizedMessage ?: "خطای شبکه یا API"
             geminiKeyStatus = if (detail.contains("Unable to resolve host", ignoreCase = true) || detail.contains("UnknownHost", ignoreCase = true))
                 "DNS گوشی سرور Gemini را پیدا نکرد؛ اینترنت، DNS خصوصی یا VPN را بررسی کنید. همه کلیدهای ذخیره‌شده محفوظ هستند."
-            else "اتصال با همه کلیدهای ذخیره‌شده ناموفق بود: $detail"
+            else "اتصال با همه کلیدهای ذخیره‌شده ناموفق بود. آخرین خطا: $detail" +
+                if (keyFailureDetails.isNotEmpty()) "\n" + keyFailureDetails.takeLast(4).joinToString("\n") else ""
             useGemini = false
             onGeminiToggle(false)
             onGeminiStateChange(geminiKeys.isNotEmpty(), false, geminiKeyStatus)
@@ -645,9 +651,10 @@ fun OfflineLanguageTools(
                 if (aiText.isNotBlank()) return polishPersianTranslation(aiText)
             } catch (_: CancellationException) {
                 throw CancellationException()
-            } catch (_: Exception) {
-                // Fail closed to local translation: the offline dub keeps working.
-                // The next utterance rotates to another saved key if one exists.
+            } catch (e: Exception) {
+                // Keep the fully local path available, but expose the reason the
+                // optional cloud assist was skipped instead of hiding a 403/404.
+                status = "ترجمه ابری در دسترس نیست؛ بازگشت به ML Kit محلی: ${e.localizedMessage ?: "خطای نامشخص"}"
             }
         }
         return translateOffline(sourceText, language)
@@ -703,10 +710,10 @@ fun OfflineLanguageTools(
         listening = true
         status = "شنود صدای داخلی ExoPlayer فعال است؛ ضبط در زمان پردازش متوقف نمی‌شود."
 
-        val audioChunks = Channel<ShortArray>(capacity = 96, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val audioChunks = Channel<ShortArray>(capacity = 160, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         // Keep only a short backlog. A long FIFO made the dub play tens of seconds late
         // on slower phones; dropping the oldest stale phrase keeps output near live playback.
-        val phraseQueue = Channel<FloatArray>(capacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val phraseQueue = Channel<FloatArray>(capacity = 12, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val tapListener: (ShortArray) -> Unit = { samples ->
             // Never block ExoPlayer's audio thread. If the CPU falls behind, drop this chunk.
             audioChunks.trySend(samples)
@@ -716,10 +723,10 @@ fun OfflineLanguageTools(
         // Bounded low-latency stages: ASR, translation/TTS generation, and playback
         // run independently so the next sentence can be prepared while the current one plays.
         // A small queue prevents old translated sentences from being dubbed after the live scene has moved on.
-        val recognizedQueue = Channel<String>(capacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val recognizedQueue = Channel<String>(capacity = 12, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         data class SpeechSegment(val samples: FloatArray, val sampleRate: Int)
         // Keep at most one waiting dub segment; stale speech is worse than a dropped segment on live TV.
-        val speechQueue = Channel<SpeechSegment>(capacity = 3, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val speechQueue = Channel<SpeechSegment>(capacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val recognitionWorker = launch(Dispatchers.Default) {
             var lastAcceptedText = ""
             var lastRawText = ""
@@ -781,7 +788,7 @@ fun OfflineLanguageTools(
                         }
                         val hasLetters = cleaned.any { it.isLetter() }
                         val qualityOk = hasLetters && meaningfulTokens.isNotEmpty() &&
-                            (tokenCount >= 2 || (tokenCount == 1 && rms >= 0.0045f))
+                            (tokenCount >= 2 || (tokenCount == 1 && rms >= 0.0030f))
 
                         if (cleaned.isNotBlank() && qualityOk && rms >= 0.0018f && !tooSoonDuplicate) {
                             lastAcceptedText = normalized
@@ -798,9 +805,9 @@ fun OfflineLanguageTools(
                             // Prefer complete thoughts over short ASR fragments.
                             // Whisper often omits punctuation, so use a conservative
                             // word limit as a secondary flush condition.
-                            val longEnough = buffered.split(Regex("\\s+")).size >= 18
+                            val longEnough = buffered.split(Regex("\\s+")).size >= 14
                             if (endsSentence || longEnough) flushPending()
-                        } else if (pending.isNotEmpty() && pendingSince > 0 && now - pendingSince >= 2_200L) {
+                        } else if (pending.isNotEmpty() && pendingSince > 0 && now - pendingSince >= 3_600L) {
                             // Give the speaker a natural pause to finish the thought;
                             // then release a genuine trailing fragment without waiting forever.
                             flushPending()
@@ -814,7 +821,7 @@ fun OfflineLanguageTools(
                 // Nothing else may arrive (scene ended or the VAD misjudged silence),
                 // so do not hold a complete-but-unpunctuated sentence forever.
                 if (pending.isNotEmpty() && pendingSince > 0L &&
-                    SystemClock.elapsedRealtime() - pendingSince >= 2_200L) {
+                    SystemClock.elapsedRealtime() - pendingSince >= 3_600L) {
                     flushPending()
                 }
             }
@@ -856,7 +863,7 @@ fun OfflineLanguageTools(
         // 0.45s pre-roll keeps the first syllable of a phrase but does not prepend
         // 1.4s of previous audio to every Whisper call (that made decode slow and
         // produced duplicated/hallucinated words). The sentence buffer merges phrases.
-        val preRoll = FloatArray(SAMPLE_RATE * 60 / 100)
+        val preRoll = FloatArray(SAMPLE_RATE * 45 / 100)
         var preWrite = 0
         var preCount = 0
         var quietSamples = 0
@@ -866,8 +873,8 @@ fun OfflineLanguageTools(
         // Ordering/sentence pause is handled by the sentence buffer, so the VAD can
         // A slightly longer endpoint avoids cutting final syllables and clauses.
         // Keep windows bounded so Whisper Base remains practical on mid-range phones.
-        val endSilenceSamples = (SAMPLE_RATE * 0.62f).toInt()
-        val maxPhraseSamples = (SAMPLE_RATE * 7.2f).toInt()
+        val endSilenceSamples = (SAMPLE_RATE * 0.82f).toInt()
+        val maxPhraseSamples = (SAMPLE_RATE * 10.5f).toInt()
 
         try {
             while (true) {
@@ -880,7 +887,7 @@ fun OfflineLanguageTools(
                     energy += value * value
                 }
                 val rms = kotlin.math.sqrt(energy / chunk.size).toFloat()
-                val threshold = maxOf(0.0016f, noiseFloor * 1.7f)
+                val threshold = maxOf(0.0013f, noiseFloor * 1.55f)
                 val voiced = rms > threshold
 
                 if (!speechSeen) {
@@ -1410,7 +1417,7 @@ fun OfflineLanguageTools(
         Slider(value = speechSpeed, onValueChange = {
             speechSpeed = it
             context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).edit().putFloat("offline_speech_speed", it).apply()
-        }, valueRange = 0.80f..1.25f, enabled = !listening)
+        }, valueRange = 0.80f..1.15f, enabled = !listening)
         Text("مکث بین جمله‌ها: ${speechPauseMs} میلی‌ثانیه", color = OfflineSoft, fontSize = 12.sp)
         Slider(value = speechPauseMs.toFloat(), onValueChange = {
             speechPauseMs = it.toInt()
@@ -1764,15 +1771,17 @@ private fun hasValidatedInternet(context: Context): Boolean = runCatching {
  */
 private suspend fun synthesizePersianWithGeminiTts(apiKey: String, text: String): Pair<FloatArray, Int> {
     require(apiKey.isNotBlank() && text.isNotBlank())
-    // Keep dialogue verbatim and pass delivery guidance separately via speechMetadata.style.
+    // Keep dialogue verbatim. Delivery instructions belong in systemInstruction;
+    // speechMetadata is not a supported GenerateContent part field.
     val body = org.json.JSONObject()
+        .put("systemInstruction", org.json.JSONObject().put(
+            "parts", org.json.JSONArray().put(org.json.JSONObject().put(
+                "text", "Speak in natural contemporary Iranian Persian. Use a calm, clear, measured pace, precise articulation, connected phrasing and short natural clause pauses. Preserve the supplied dialogue verbatim; do not add, omit, translate or explain words."
+            ))
+        ))
         .put("contents", org.json.JSONArray().put(
             org.json.JSONObject().put("role", "user").put("parts", org.json.JSONArray().put(
-                org.json.JSONObject()
-                    .put("text", text)
-                    .put("speechMetadata", org.json.JSONObject().put(
-                        "style", "Natural contemporary Iranian Persian film dubbing; warm, clear, fluent delivery at a moderately brisk pace, precise articulation, connected phrasing, brief natural pauses, and emotion faithful to the dialogue. Read the transcript verbatim without adding or omitting words."
-                    ))
+                org.json.JSONObject().put("text", text)
             ))
         ))
         .put("generationConfig", org.json.JSONObject()
@@ -1791,7 +1800,13 @@ private suspend fun synthesizePersianWithGeminiTts(apiKey: String, text: String)
         .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
         .build()
     offlineTtsHttpClient.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) throw java.io.IOException("Gemini neural TTS HTTP ${response.code}")
+        if (!response.isSuccessful) {
+            val errorBody = response.body?.string().orEmpty()
+            val googleMessage = runCatching {
+                org.json.JSONObject(errorBody).optJSONObject("error")?.optString("message").orEmpty()
+            }.getOrDefault("")
+            throw java.io.IOException("Gemini neural TTS HTTP ${response.code}: ${googleMessage.ifBlank { errorBody.take(500) }}")
+        }
         val root = org.json.JSONObject(response.body?.string().orEmpty())
         val parts = root.optJSONArray("candidates")?.optJSONObject(0)
             ?.optJSONObject("content")?.optJSONArray("parts")
@@ -1914,7 +1929,13 @@ $sourceText""".trimIndent()
         .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
         .build()
     client.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) throw java.io.IOException("Gemini translation HTTP ${response.code}")
+        if (!response.isSuccessful) {
+            val errorBody = response.body?.string().orEmpty()
+            val googleMessage = runCatching {
+                org.json.JSONObject(errorBody).optJSONObject("error")?.optString("message").orEmpty()
+            }.getOrDefault("")
+            throw java.io.IOException("Gemini translation HTTP ${response.code}: ${googleMessage.ifBlank { errorBody.take(500) }}")
+        }
         val payload = response.body?.string().orEmpty()
         val root = org.json.JSONObject(payload)
         val candidates = root.optJSONArray("candidates") ?: throw java.io.IOException("Gemini response has no candidates")
