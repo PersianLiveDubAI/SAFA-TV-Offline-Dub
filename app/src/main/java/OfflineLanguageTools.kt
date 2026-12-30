@@ -254,6 +254,7 @@ fun OfflineLanguageTools(
     var modelReady by remember { mutableStateOf(false) }
     var smallModelReady by remember { mutableStateOf(false) }
     var voiceReady by remember { mutableStateOf(false) }
+    var localAssetsChecked by remember { mutableStateOf(false) }
     var selectedVoiceId by remember { mutableStateOf("gyro") }
     var voiceMenuExpanded by remember { mutableStateOf(false) }
     var speechSpeed by remember { mutableFloatStateOf(0.90f) }
@@ -452,6 +453,8 @@ fun OfflineLanguageTools(
         voiceReady = isPersianVoiceInstalled(selectedVoiceId)
         voiceStatus = if (voiceReady) "صدای فارسی ${selectedVoiceId.uppercase()} نصب است و کاملاً محلی اجرا می‌شود."
             else "صدای ${selectedVoiceId.uppercase()} هنوز نصب نشده است؛ برای دریافت آن از گزینه دانلود استفاده کنید."
+        // Do not let a quick tap race the asynchronous disk scan and switch offlineDub back off.
+        localAssetsChecked = true
         languages.filter { it.translateCode != TranslateLanguage.PERSIAN }.forEach { language ->
             runCatching {
                 val sourceModel = TranslateRemoteModel.Builder(language.translateCode).build()
@@ -496,16 +499,30 @@ fun OfflineLanguageTools(
     suspend fun loadEngines(language: SpeechLanguage) = withContext(Dispatchers.Default) {
         val w = whisperFilesDir()
         val v = voiceFilesDir()
+        val baseFilesValid = File(w, "base-encoder.int8.onnx").length() > 10_000_000 &&
+            File(w, "base-decoder.int8.onnx").length() > 80_000_000 &&
+            File(w, "base-tokens.txt").length() > 700_000
         val smallFilesValid = File(w, "small-encoder.int8.onnx").length() > 90_000_000 &&
             File(w, "small-decoder.int8.onnx").length() > 200_000_000 &&
             File(w, "small-tokens.txt").length() > 700_000
         val memoryInfo = android.app.ActivityManager.MemoryInfo().also { info ->
             (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(info)
         }
-        // Whisper Small is more accurate but has a much larger decoder. Keep Base on
-        // low-memory phones to avoid native OOM and audio dropouts during playback.
-        val useSmall = smallFilesValid && memoryInfo.totalMem >= 5_500L * 1024L * 1024L
-        val modelPrefix = if (useSmall) "small" else "base"
+        // Prefer Base on low-memory phones. If only Small exists, report the real
+        // memory limitation rather than silently selecting a missing Base file.
+        val useSmall = smallFilesValid && memoryInfo.totalMem >= 5_500L * 1024L * 1024L &&
+            memoryInfo.availMem >= 1_100L * 1024L * 1024L
+        val modelPrefix = when {
+            useSmall -> "small"
+            baseFilesValid -> "base"
+            smallFilesValid -> {
+                check(memoryInfo.availMem >= 1_600L * 1024L * 1024L) {
+                    "فقط Whisper Small نصب است اما حافظه آزاد برای اجرای پایدار آن کافی نیست؛ Whisper Base را هم دانلود کنید."
+                }
+                "small"
+            }
+            else -> error("فایل‌های Whisper Base/Small ناقص هستند؛ مدل تشخیص را دوباره دانلود کنید.")
+        }
         val encoderFile = File(w, "$modelPrefix-encoder.int8.onnx")
         val decoderFile = File(w, "$modelPrefix-decoder.int8.onnx")
         val tokensFile = File(w, "$modelPrefix-tokens.txt")
@@ -614,7 +631,7 @@ fun OfflineLanguageTools(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                voiceStatus = "صدای ابری در دسترس نیست؛ بازگشت خودکار به Gyro محلی."
+                voiceStatus = "Gemini TTS در دسترس نیست؛ صدای محلی استفاده شد: ${e.localizedMessage ?: "خطای نامشخص"}"
             }
         }
 
@@ -753,36 +770,72 @@ fun OfflineLanguageTools(
 
 
     suspend fun startOfflineLoop(language: SpeechLanguage) = coroutineScope {
+        // Confirm the exact source-language model before starting the native audio workers.
+        // This gives a clear message instead of a silent first-phrase failure.
+        if (language.translateCode != TranslateLanguage.PERSIAN) {
+            val sourceModel = TranslateRemoteModel.Builder(language.translateCode).build()
+            check(RemoteModelManager.getInstance().isModelDownloaded(sourceModel).await()) {
+                "مدل ترجمه آفلاین ${language.title} نصب نیست؛ از بخش زبان‌ها آن را دانلود کنید."
+            }
+        }
         val (newRecognizer, newTts) = loadEngines(language)
         val alternateVoiceId = if (selectedVoiceId == "mana") "gyro" else "mana"
-        // Both offline Persian voice engines are initialized together and kept
-        // alive for the whole dubbing session. Speaker diarization routes each
-        // recognized segment to the matching engine; neither engine is removed
-        // or deferred until the first alternate-speaker segment.
-        val alternateTts: OfflineTts = try {
-            check(isPersianVoiceInstalled(alternateVoiceId)) {
-                "مدل صدای دوم نصب نیست؛ ابتدا صدای جایگزین ($alternateVoiceId) را دانلود کنید."
+        val memoryInfo = android.app.ActivityManager.MemoryInfo().also { info ->
+            (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(info)
+        }
+        val dualVoiceMemoryOk = memoryInfo.totalMem >= 5_500L * 1024L * 1024L &&
+            memoryInfo.availMem >= 1_100L * 1024L * 1024L && speakerDiarizer.isInstalled()
+        var alternateTts: OfflineTts? = null
+        var alternateVoiceNote = when {
+            !isPersianVoiceInstalled(alternateVoiceId) -> "صدای دوم ($alternateVoiceId) نصب نیست؛ دوبله با صدای انتخاب‌شده شروع می‌شود."
+            !speakerDiarizer.isInstalled() -> "موتور تشخیص گوینده نصب نیست؛ برای دوبله دوصدایی آن را دانلود کنید. فعلاً صدای انتخاب‌شده اجرا می‌شود."
+            !dualVoiceMemoryOk -> "حافظه آزاد گوشی برای بارگذاری هم‌زمان دو صدا و تشخیص گوینده کافی نیست؛ دوبله با صدای انتخاب‌شده شروع می‌شود."
+            else -> ""
+        }
+        if (dualVoiceMemoryOk && isPersianVoiceInstalled(alternateVoiceId)) {
+            try {
+                alternateTts = createPersianTtsEngine(context, alternateVoiceId)
+            } catch (oom: OutOfMemoryError) {
+                runCatching { System.gc() }
+                alternateVoiceNote = "حافظه برای موتور دوم کافی نبود؛ دوبله با صدای انتخاب‌شده ادامه می‌یابد."
+            } catch (error: Exception) {
+                alternateVoiceNote = "موتور دوم بارگذاری نشد؛ صدای انتخاب‌شده فعال می‌ماند: ${error.localizedMessage ?: "خطای مدل"}"
             }
-            createPersianTtsEngine(context, alternateVoiceId)
-        } catch (error: Throwable) {
-            try { newRecognizer.release() } catch (_: Exception) { }
-            try { newTts.release() } catch (_: Exception) { }
-            throw IllegalStateException(
-                "راه‌اندازی هم‌زمان دو موتور صدای آفلاین ناموفق بود: ${error.localizedMessage ?: "خطای حافظه یا مدل"}",
-                error
-            )
         }
         recognizer = newRecognizer
         tts = newTts
+        // Pyannote/ERes2Net are loaded once per session, not reconstructed for every phrase.
+        val diarizationMemory = android.app.ActivityManager.MemoryInfo().also { info ->
+            (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(info)
+        }
+        val diarizationActive = alternateTts != null && speakerDiarizer.isInstalled() &&
+            diarizationMemory.totalMem >= 5_500L * 1024L * 1024L &&
+            diarizationMemory.availMem >= 1_200L * 1024L * 1024L &&
+            runCatching { speakerDiarizer.open(); true }.getOrElse {
+                speakerModelStatus = "مدل تشخیص گوینده بارگذاری نشد؛ صدای انتخاب‌شده استفاده می‌شود."
+                alternateVoiceNote = "موتور تشخیص گوینده بارگذاری نشد؛ دوبله با صدای انتخاب‌شده ادامه می‌یابد."
+                false
+            }
+        if (!diarizationActive && alternateTts != null) {
+            runCatching { alternateTts?.release() }
+            alternateTts = null
+            if (speakerDiarizer.isInstalled()) {
+                speakerModelStatus = "برای حفظ پایداری حافظه، تشخیص گوینده در این نشست اجرا نشد."
+            }
+        }
         speechStatus = "Whisper ${if (smallModelReady && runCatching { val m = android.app.ActivityManager.MemoryInfo(); (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(m); m.totalMem >= 5_500L * 1024L * 1024L }.getOrDefault(false)) "Small" else "Base"} آفلاین فعال است (${language.title})؛ ورودی از صدای خود پخش‌کننده است."
-        voiceStatus = "هر دو موتور صدای فارسی فعال‌اند: $selectedVoiceId و $alternateVoiceId؛ انتخاب صدا با تشخیص گوینده انجام می‌شود."
+        voiceStatus = if (alternateTts != null) {
+            "دو موتور صدای فارسی هم‌زمان فعال‌اند: $selectedVoiceId و $alternateVoiceId؛ انتخاب صدا با تشخیص گوینده انجام می‌شود."
+        } else {
+            "موتور صدای فارسی $selectedVoiceId فعال است. $alternateVoiceNote"
+        }
         listening = true
         status = "شنود صدای داخلی ExoPlayer فعال است؛ ضبط در زمان پردازش متوقف نمی‌شود."
 
-        val audioChunks = Channel<ShortArray>(capacity = 160, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val audioChunks = Channel<ShortArray>(capacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         // Keep only a short backlog. A long FIFO made the dub play tens of seconds late
         // on slower phones; dropping the oldest stale phrase keeps output near live playback.
-        val phraseQueue = Channel<FloatArray>(capacity = 12, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val phraseQueue = Channel<FloatArray>(capacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val tapListener: (ShortArray) -> Unit = { samples ->
             // Never block ExoPlayer's audio thread. If the CPU falls behind, drop this chunk.
             audioChunks.trySend(samples)
@@ -793,10 +846,10 @@ fun OfflineLanguageTools(
         // run independently so the next sentence can be prepared while the current one plays.
         // A small queue prevents old translated sentences from being dubbed after the live scene has moved on.
         data class RecognizedSpeech(val text: String, val voiceClass: SpeakerDiarizationEngine.VoiceClass)
-        val recognizedQueue = Channel<RecognizedSpeech>(capacity = 12, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val recognizedQueue = Channel<RecognizedSpeech>(capacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         data class SpeechSegment(val samples: FloatArray, val sampleRate: Int)
         // Keep at most one waiting dub segment; stale speech is worse than a dropped segment on live TV.
-        val speechQueue = Channel<SpeechSegment>(capacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val speechQueue = Channel<SpeechSegment>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val recognitionWorker = launch(Dispatchers.Default) {
             var lastAcceptedText = ""
             var lastRawText = ""
@@ -818,7 +871,7 @@ fun OfflineLanguageTools(
                 processing = true
                 try {
                     var phraseVoiceClass = SpeakerDiarizationEngine.VoiceClass.UNKNOWN
-                    if (speakerDiarizer.isInstalled()) {
+                    if (diarizationActive) {
                         runCatching {
                             val turns = speakerDiarizer.process(audio)
                             val dominant = turns.maxByOrNull { it.endSeconds - it.startSeconds }
@@ -898,7 +951,7 @@ fun OfflineLanguageTools(
                             // word limit as a secondary flush condition.
                             val longEnough = buffered.split(Regex("\\s+")).size >= 14
                             if (endsSentence || longEnough) flushPending()
-                        } else if (pending.isNotEmpty() && pendingSince > 0 && now - pendingSince >= 2_000L) {
+                        } else if (pending.isNotEmpty() && pendingSince > 0 && now - pendingSince >= 1_100L) {
                             // Give the speaker a natural pause to finish the thought;
                             // then release a genuine trailing fragment without waiting forever.
                             flushPending()
@@ -912,7 +965,7 @@ fun OfflineLanguageTools(
                 // Nothing else may arrive (scene ended or the VAD misjudged silence),
                 // so do not hold a complete-but-unpunctuated sentence forever.
                 if (pending.isNotEmpty() && pendingSince > 0L &&
-                    SystemClock.elapsedRealtime() - pendingSince >= 2_000L) {
+                    SystemClock.elapsedRealtime() - pendingSince >= 1_100L) {
                     flushPending()
                 }
             }
@@ -925,9 +978,10 @@ fun OfflineLanguageTools(
                     val translated = translateOfflineSmart(text, language)
                     translatedText = translated
                     onGeminiTranscript(text, translated)
+                    val secondEngine = alternateTts ?: newTts
                     val selectedSpeakerEngine = when (recognized.voiceClass) {
-                        SpeakerDiarizationEngine.VoiceClass.FEMALE -> if (selectedVoiceId == "mana") newTts else alternateTts
-                        SpeakerDiarizationEngine.VoiceClass.MALE -> if (selectedVoiceId == "mana") alternateTts else newTts
+                        SpeakerDiarizationEngine.VoiceClass.FEMALE -> if (selectedVoiceId == "mana") newTts else secondEngine
+                        SpeakerDiarizationEngine.VoiceClass.MALE -> if (selectedVoiceId == "mana") secondEngine else newTts
                         SpeakerDiarizationEngine.VoiceClass.UNKNOWN -> newTts
                     }
                     val (samples, rate) = generatePersianAudio(translated, selectedSpeakerEngine)
@@ -970,7 +1024,7 @@ fun OfflineLanguageTools(
         // Ordering/sentence pause is handled by the sentence buffer, so the VAD can
         // A slightly longer endpoint avoids cutting final syllables and clauses.
         // Keep windows bounded so Whisper Base remains practical on mid-range phones.
-        val endSilenceSamples = (SAMPLE_RATE * 0.62f).toInt()
+        val endSilenceSamples = (SAMPLE_RATE * 0.42f).toInt()
         val maxPhraseSamples = (SAMPLE_RATE * 10.5f).toInt()
 
         try {
@@ -1044,6 +1098,7 @@ fun OfflineLanguageTools(
                 speechWorker.join()
             }
             offlineSpeechPlayer.reset()
+            if (diarizationActive) speakerDiarizer.close()
             listening = false
             processing = false
             try { newRecognizer.release() } catch (_: Exception) { }
@@ -1227,10 +1282,14 @@ fun OfflineLanguageTools(
         installDirectoryAtomically(installStage, destination)
     }
 
-    LaunchedEffect(offlineDub, selected, selectedVoiceId, modelReady, voiceReady) {
+    LaunchedEffect(offlineDub, selected, selectedVoiceId, modelReady, voiceReady, localAssetsChecked) {
         if (!offlineDub) {
             stopEngines()
             status = "دوبله آفلاین خاموش است."
+            return@LaunchedEffect
+        }
+        if (!localAssetsChecked) {
+            status = "در حال بررسی مدل‌ها و زبان‌های نصب‌شده؛ دوبله پس از پایان بررسی شروع می‌شود…"
             return@LaunchedEffect
         }
         if (!modelReady || !voiceReady) {
@@ -1374,20 +1433,25 @@ fun OfflineLanguageTools(
                 } else {
                     scope.launch {
                         testingOfflineAi = true
-                        offlineAiTestStatus = "در حال آزمایش ترجمه هوش مصنوعی و صدای عصبی فارسی دوبله آفلاین…"
+                        offlineAiTestStatus = "در حال بررسی کلید، ترجمه متنی و صدای Gemini؛ این آزمون اینترنت می‌خواهد…"
                         var successIndex = -1
                         var lastError: Exception? = null
+                        var failedStage = "بررسی دسترسی کلید"
                         val probeSource = "Hello. This is a test of the offline AI dubbing engine."
                         val probeSpeech = "سلام، این آزمایش صدای دوبله فارسی است."
                         for ((index, candidate) in geminiKeys.withIndex()) {
                             geminiKeyStates[index] = "testing"
                             try {
-                                // Test the exact cloud services used by offline dubbing.
-                                // Deliberately do NOT instantiate GeminiLiveDubbing or touch Live settings.
+                                // Separate gateway access, text translation and TTS so a 403
+                                // identifies the failing service instead of looking like one generic error.
+                                failedStage = "بررسی دسترسی کلید به Gemini API"
+                                withContext(Dispatchers.IO) { checkGeminiApiAccess(candidate) }
+                                failedStage = "ترجمه متنی Gemini"
                                 val translatedProbe = withContext(Dispatchers.IO) {
                                     translateWithGeminiText(candidate, probeSource, "انگلیسی")
                                 }
                                 check(translatedProbe.isNotBlank()) { "پاسخ ترجمه خالی بود." }
+                                failedStage = "تولید صدای فارسی Gemini TTS"
                                 val audioProbe = withContext(Dispatchers.IO) {
                                     synthesizePersianWithGeminiTts(candidate, probeSpeech)
                                 }
@@ -1401,21 +1465,21 @@ fun OfflineLanguageTools(
                                 throw e
                             } catch (e: Exception) {
                                 geminiKeyStates[index] = "failed"
-                                lastError = e
+                                lastError = IllegalStateException("مرحله «$failedStage» ناموفق بود: ${e.localizedMessage ?: "خطای نامشخص"}", e)
                             }
                         }
                         if (successIndex >= 0) {
                             offlineAiTestStatus = "کلید شماره ${successIndex + 1} برای ترجمه و صدای Gemini معتبر است. این آزمایش اتصال Gemini Live را جداگانه بررسی نمی‌کند؛ برای آن کلید، سوئیچ دوبله زنده را روشن کنید."
                         } else {
                             val detail = lastError?.localizedMessage ?: "خطای نامشخص"
-                            offlineAiTestStatus = "آزمایش سرویس‌های دوبله آفلاین ناموفق بود: $detail"
+                            offlineAiTestStatus = "آزمایش کمک ابری دوبله محلی ناموفق بود: $detail"
                         }
                         testingOfflineAi = false
                     }
                 }
             },
             enabled = geminiKeys.isNotEmpty() && !testingOfflineAi
-        ) { Text(if (testingOfflineAi) "در حال آزمایش دوبله آفلاین…" else "آزمایش کمک ابری دوبله آفلاین (نیازمند اینترنت)") }
+        ) { Text(if (testingOfflineAi) "در حال آزمایش کمک ابری…" else "آزمایش کمک ابری در حالت دوبله محلی (نیازمند اینترنت)") }
         Text(offlineAiTestStatus, color = OfflineSoft, fontSize = 12.sp)
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Text("اتصال دوبله زنده Gemini Live (نیازمند اینترنت)", color = OfflineSoft, modifier = Modifier.weight(1f), fontSize = 13.sp)
@@ -1429,7 +1493,7 @@ fun OfflineLanguageTools(
         }
         Text("هر کاربر باید کلید API خودش را وارد کند؛ کلید داخل APK قرار ندارد و فقط روی همین دستگاه ذخیره می‌شود.", color = OfflineSoft, fontSize = 11.sp)
         Text("موتورهای دوبله زنده و آفلاین", color = OfflineGold, fontSize = 16.sp)
-        Text("حالت ترکیبی دوبله آفلاین: Whisper و زیرنویس روی گوشی اجرا می‌شوند؛ با اینترنت و کلید Gemini، ترجمه با هوش مصنوعی و صدای عصبی فارسی Gemini تولید می‌شود. اگر اینترنت یا سرویس در دسترس نباشد، برنامه خودکار به ترجمه ML Kit و صدای محلی Gyro برمی‌گردد. این مسیر کاملاً مستقل از دوبله زنده است.", color = OfflineSoft, fontSize = 14.sp)
+        Text("هسته دوبله محلی: Whisper، ترجمه ML Kit و صدای Piper روی گوشی اجرا می‌شوند. Gemini فقط کمک ابریِ اختیاری است و به اینترنت و مجوز API نیاز دارد؛ با قطع اینترنت یا خطای دسترسی، برنامه به موتورهای محلی برمی‌گردد. Gemini خودش موتور آفلاین نیست.", color = OfflineSoft, fontSize = 14.sp)
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("کمک هوش مصنوعی به ترجمه دوبله آفلاین", color = OfflineGold, fontSize = 13.sp)
@@ -1458,9 +1522,19 @@ fun OfflineLanguageTools(
                 FilterChip(selected = selected == item, onClick = { selected = item }, label = { Text(item.title, fontSize = 14.sp) })
             }
         }
-        Button(onClick = { onOfflineDubChange(!offlineDub) }, modifier = Modifier.fillMaxWidth()) {
+        Button(
+            onClick = { onOfflineDubChange(!offlineDub) },
+            enabled = offlineDub || (localAssetsChecked && !downloadingSpeech && !downloadingVoice),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             if (offlineDub) Icon(Icons.Default.Stop, null) else Icon(Icons.Default.VolumeUp, null)
-            Spacer(Modifier.width(7.dp)); Text(if (offlineDub) "قطع دوبله آفلاین" else "شروع دوبله آفلاین از صدای شبکه")
+            Spacer(Modifier.width(7.dp))
+            Text(when {
+                offlineDub -> "قطع دوبله آفلاین"
+                !localAssetsChecked -> "در حال بررسی موتورهای نصب‌شده…"
+                downloadingSpeech || downloadingVoice -> "ابتدا دانلود موتور را کامل کنید…"
+                else -> "شروع دوبله آفلاین از صدای شبکه"
+            })
         }
         HorizontalDivider(color = OfflineGold.copy(alpha = .35f))
         Text("ضبط میکس صدای شبکه و دوبله", color = OfflineGold, fontSize = 15.sp)
@@ -1965,6 +2039,23 @@ private fun hasValidatedInternet(context: Context): Boolean = runCatching {
  * Returns mono PCM16 converted to FloatArray at the model's 24 kHz sample rate.
  * No online/live dubbing classes, state, or preferences are referenced here.
  */
+private suspend fun checkGeminiApiAccess(apiKey: String) = withContext(Dispatchers.IO) {
+    require(apiKey.isNotBlank()) { "کلید Gemini خالی است." }
+    val request = Request.Builder()
+        .url("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100")
+        .header("x-goog-api-key", apiKey)
+        .get()
+        .build()
+    offlineTtsHttpClient.newCall(request).execute().use { response ->
+        if (!response.isSuccessful) {
+            val errorBody = response.body?.string().orEmpty()
+            throw java.io.IOException(summarizeGeminiHttpError(response.code, errorBody))
+        }
+        val payload = response.body?.string().orEmpty()
+        check(payload.contains("models")) { "پاسخ فهرست مدل‌های Gemini معتبر نیست." }
+    }
+}
+
 private suspend fun synthesizePersianWithGeminiTts(apiKey: String, text: String): Pair<FloatArray, Int> {
     require(apiKey.isNotBlank() && text.isNotBlank())
     // Keep dialogue verbatim. Delivery instructions belong in systemInstruction;
@@ -2115,7 +2206,7 @@ $sourceText""".trimIndent()
             ))
         ))
         .put("generationConfig", org.json.JSONObject()
-            .put("temperature", 0.15)
+            .put("thinkingConfig", org.json.JSONObject().put("thinkingLevel", "LOW"))
             .put("maxOutputTokens", 512))
     val request = Request.Builder()
         .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent")

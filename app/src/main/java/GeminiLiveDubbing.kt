@@ -40,16 +40,18 @@ internal fun summarizeGeminiHttpError(statusCode: Int, responseBody: String): St
         body.contains("<!doctype html", ignoreCase = true)
     val detail = when {
         jsonMessage.isNotBlank() -> jsonMessage
-        isHtmlErrorPage -> htmlTitle.ifBlank { "صفحه HTML خطای سرور به‌جای پاسخ JSON دریافت شد" }
+        isHtmlErrorPage -> listOf(htmlTitle, plainText.take(220))
+            .filter { it.isNotBlank() }.distinct().joinToString(" — ")
+            .ifBlank { "صفحه HTML خطای سرور به‌جای پاسخ JSON دریافت شد" }
         else -> plainText.take(280).ifBlank { "پاسخ خطای خالی از سرور" }
     }
     val hint = when (statusCode) {
         400 -> "ساختار درخواست یا نام مدل را بررسی کنید."
         401 -> "کلید API معتبر نیست یا غیرفعال شده است؛ کلید AI Studio را بررسی کنید."
         403 -> if (isHtmlErrorPage) {
-            "گوگل به‌جای پاسخ API یک صفحه HTML با خطای 403 برگردانده است؛ این معمولاً به محدودیت کلید/پروژه، محدودیت منطقه‌ای یا مسدودشدن درخواست در مسیر شبکه مربوط است. کلید را در AI Studio بررسی کنید و همان درخواست را با شبکه دیگری آزمایش کنید؛ تغییر مکرر کلید بدون بررسی محدودیت‌ها کافی نیست."
+            "درخواست Gemini از سمت گوگل/مسیر شبکه رد شده است. در Google Cloud > APIs & Services > Credentials، محدودیت API کلید را روی Gemini API (generativelanguage.googleapis.com) بگذارید؛ کلیدهای unrestricted از ۱۹ ژوئن ۲۰۲۶ پذیرفته نمی‌شوند. برای TTS، تأیید حساب AI Studio را هم در aistudio.google.com/verify-account بررسی کنید. اگر همچنان 403 است، محدودیت پروژه/منطقه یا شبکه باید از سمت گوگل بررسی شود؛ تعویض چند کلید از یک پروژه راه‌حل نیست."
         } else {
-            "دسترسی از سمت Google رد شده است؛ محدودیت پروژه/کلید، فعال بودن Gemini API، وضعیت حساب و دسترسی مدل را در AI Studio بررسی کنید. این مورد با تغییر کد برنامه به‌تنهایی رفع نمی‌شود."
+            "دسترسی از سمت Google رد شده است؛ API restriction کلید را روی Gemini API (generativelanguage.googleapis.com) تنظیم کنید، فعال بودن API و وضعیت پروژه را بررسی کنید و برای TTS به aistudio.google.com/verify-account سر بزنید. این مورد با تغییر کد برنامه به‌تنهایی قابل دور زدن نیست."
         }
         404 -> "مدل یا مسیر API برای این پروژه در دسترس نیست؛ مدل‌های مجاز پروژه را بررسی کنید."
         429 -> "سهمیه یا محدودیت نرخ درخواست‌ها پر شده است."
@@ -75,7 +77,7 @@ class GeminiLiveDubbing(
     companion object {
         // Current Gemini Developer API Live model for the legacy BidiGenerateContent WebSocket.
         // Keep this aligned with Google's supported Gemini Developer API model list.
-        private const val LIVE_MODEL = "models/gemini-4-live"
+        private const val LIVE_MODEL = "models/gemini-4-live-translate"
         private const val INPUT_RATE = 16_000
         private const val OUTPUT_RATE = 24_000
         private const val INPUT_CHUNK_SAMPLES = INPUT_RATE / 10 // 100 ms
@@ -95,11 +97,11 @@ class GeminiLiveDubbing(
     @Volatile private var socket: WebSocket? = null
     @Volatile private var activeTrack: AudioTrack? = null
     // Bounded queues favor current live speech over delayed audio from an earlier scene.
-    private val inputQueue = ArrayBlockingQueue<ShortArray>(10)
+    private val inputQueue = ArrayBlockingQueue<ShortArray>(8)
     // A full translated sentence is several chunks of PCM (24 kHz, ~200ms each).
     // Keep a short bounded jitter buffer. Old translated chunks are discarded
     // rather than allowing several seconds of stale dubbing to accumulate.
-    private val outputQueue = ArrayBlockingQueue<ByteArray>(16)
+    private val outputQueue = ArrayBlockingQueue<ByteArray>(8)
 
     private val inputWorker = Thread({ sendInputLoop() }, "Safa-LiveTranslate-Input").apply {
         isDaemon = true
@@ -159,37 +161,25 @@ class GeminiLiveDubbing(
             override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
                 hasConnected = false
                 onStatus("سوکت برقرار شد؛ در انتظار تأیید setupComplete از Gemini…")
+                // Dedicated Live Translate is a continuous interpreter, not a turn-based chat model.
+                // Keep instructions short and aligned with the explicit fa target language.
                 val instructionText =
-                    "You are a professional live speech translator and Persian dubbing voice. " +
-                    "Translate all incoming speech from any language into clear, natural contemporary Iranian Persian. " +
-                    "This is translation and dubbing, not a conversation: never answer the speaker. " +
-                    "Preserve meaning, names, numbers, negation, speaker intent, emotion and every important clause. " +
-                    "Do not summarize, omit, invent, explain, or add commentary. " +
-                    "Use complete, fluent spoken Persian sentences with natural word order and precise articulation. " +
-                    "Do not repeat translated phrases unless the source speaker repeats them. " +
-                    "Keep each utterance concise and synchronized, but never cut off its final words."
+                    "Translate incoming speech into natural, clear contemporary Iranian Persian. " +
+                    "Preserve names, numbers, negation, meaning and speaker intent. Do not summarize."
                 val systemInstruction = JSONObject()
                     .put("parts", JSONArray().put(JSONObject().put("text", instructionText)))
                 // Match the documented Live WebSocket setup shape.
                 val generationConfig = JSONObject()
                     .put("responseModalities", JSONArray().put("AUDIO"))
+                    .put("translationConfig", JSONObject()
+                        .put("targetLanguageCode", "fa")
+                        .put("echoTargetLanguage", false))
                 val setupConfig = JSONObject()
                     .put("model", model)
                     .put("generationConfig", generationConfig)
                     .put("systemInstruction", systemInstruction)
                     .put("inputAudioTranscription", JSONObject())
                     .put("outputAudioTranscription", JSONObject())
-                // Gemini Developer API uses the gemini-4-live conversational model
-                // through this API-key authenticated BidiGenerateContent relay.
-                val activityDetection = JSONObject()
-                    .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
-                    .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
-                    .put("prefixPaddingMs", 120)
-                    .put("silenceDurationMs", 420)
-                val realtimeInputConfig = JSONObject()
-                    .put("automaticActivityDetection", activityDetection)
-                    .put("activityHandling", "NO_INTERRUPTION")
-                setupConfig.put("realtimeInputConfig", realtimeInputConfig)
                 val setup = JSONObject().put("setup", setupConfig)
                 if (!webSocket.send(setup.toString())) {
                     ready.completeExceptionally(IOException("ارسال تنظیمات نشست Gemini ناموفق بود."))
@@ -229,6 +219,11 @@ class GeminiLiveDubbing(
                         return
                     }
                     val content = message.optJSONObject("serverContent") ?: return
+                    if (content.optBoolean("interrupted", false)) {
+                        outputQueue.clear()
+                        runCatching { activeTrack?.pause() }
+                        runCatching { activeTrack?.flush() }
+                    }
                     val source = content.optJSONObject("inputTranscription")?.optString("text").orEmpty()
                     val translated = content.optJSONObject("outputTranscription")?.optString("text").orEmpty()
                     if (source.isNotBlank() || translated.isNotBlank()) onTranscript(source, translated)

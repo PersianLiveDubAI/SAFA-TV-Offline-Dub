@@ -32,11 +32,46 @@ internal class SpeakerDiarizationEngine(context: Context) {
 
     fun isInstalled(): Boolean = segmentation.length() > 1_000_000 && embedding.length() > 10_000_000
 
-    fun process(samples: FloatArray, sampleRate: Int = 16_000): List<SpeakerTurn> {
-        check(isInstalled()) { "مدل تشخیص هویت گوینده نصب نشده است." }
-        require(sampleRate == 16_000) { "موتور تشخیص گوینده به صدای ۱۶ کیلوهرتز نیاز دارد." }
-        require(samples.size >= sampleRate * 2) { "برای تشخیص گوینده حداقل دو ثانیه گفتار لازم است." }
+    @Volatile private var activeDiarizer: OfflineSpeakerDiarization? = null
 
+    @Synchronized
+    fun open() {
+        if (activeDiarizer != null) return
+        check(isInstalled()) { "مدل تشخیص گوینده نصب نشده است." }
+        activeDiarizer = createDiarizer()
+    }
+
+    @Synchronized
+    fun process(samples: FloatArray, sampleRate: Int = 16_000): List<SpeakerTurn> {
+        check(isInstalled()) { "مدل تشخیص گوینده نصب نشده است." }
+        require(sampleRate == 16_000) { "موتور تشخیص گوینده به صدای ۱۶ کیلوهرتز نیاز دارد." }
+        // Short VAD fragments are common on live TV; skip them instead of throwing
+        // and avoid paying the native model initialization cost for every fragment.
+        if (samples.size < sampleRate * 2) return emptyList()
+        val diarizer = activeDiarizer ?: createDiarizer().also { activeDiarizer = it }
+        return diarizer.process(samples).map { segment ->
+            val start = segment.start
+            val end = segment.end
+            val from = (start * sampleRate).toInt().coerceIn(0, samples.size)
+            val to = (end * sampleRate).toInt().coerceIn(from, samples.size)
+            SpeakerTurn(
+                speakerId = segment.speaker,
+                startSeconds = start,
+                endSeconds = end,
+                confidence = segment.confidence,
+                voiceClass = estimateVoiceClass(samples, from, to, sampleRate)
+            )
+        }
+    }
+
+    @Synchronized
+    fun close() {
+        val current = activeDiarizer
+        activeDiarizer = null
+        runCatching { current?.release() }
+    }
+
+    private fun createDiarizer(): OfflineSpeakerDiarization {
         val pyannote = OfflineSpeakerSegmentationPyannoteModelConfig(
             model = segmentation.absolutePath,
             windowShiftRatio = 0.1f
@@ -61,25 +96,11 @@ internal class SpeakerDiarizationEngine(context: Context) {
             minDurationOn = 0.2f,
             minDurationOff = 0.35f
         )
-
-        val diarizer = OfflineSpeakerDiarization(config = config)
-        try {
-            check(diarizer.sampleRate() == sampleRate) { "نرخ نمونه‌برداری مدل تشخیص گوینده با صدای ورودی هماهنگ نیست." }
-            return diarizer.process(samples).map { segment ->
-                val start = segment.start
-                val end = segment.end
-                val from = (start * sampleRate).toInt().coerceIn(0, samples.size)
-                val to = (end * sampleRate).toInt().coerceIn(from, samples.size)
-                SpeakerTurn(
-                    speakerId = segment.speaker,
-                    startSeconds = start,
-                    endSeconds = end,
-                    confidence = segment.confidence,
-                    voiceClass = estimateVoiceClass(samples, from, to, sampleRate)
-                )
+        return OfflineSpeakerDiarization(config = config).also { diarizer ->
+            check(diarizer.sampleRate() == 16_000) {
+                diarizer.release()
+                "نرخ نمونه‌برداری مدل تشخیص گوینده با صدای ورودی هماهنگ نیست."
             }
-        } finally {
-            diarizer.release()
         }
     }
 
