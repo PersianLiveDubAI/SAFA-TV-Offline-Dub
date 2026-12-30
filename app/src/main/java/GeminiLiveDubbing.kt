@@ -171,15 +171,16 @@ class GeminiLiveDubbing(
                 val systemInstruction = JSONObject()
                     .put("parts", JSONArray().put(JSONObject().put("text", instructionText)))
                 // Match the documented Live WebSocket setup shape.
+                val generationConfig = JSONObject()
+                    .put("responseModalities", JSONArray().put("AUDIO"))
                 val setupConfig = JSONObject()
                     .put("model", model)
-                    .put("responseModalities", JSONArray().put("AUDIO"))
+                    .put("generationConfig", generationConfig)
                     .put("systemInstruction", systemInstruction)
                     .put("inputAudioTranscription", JSONObject())
                     .put("outputAudioTranscription", JSONObject())
-                // Gemini Developer API key sessions use conversational Live models.
-                // Gemini 4 Live Translate is a Vertex AI OAuth model and must not be
-                // sent through this x-goog-api-key / generativelanguage.googleapis.com relay.
+                // Gemini Developer API uses the gemini-4-live conversational model
+                // through this API-key authenticated BidiGenerateContent relay.
                 val activityDetection = JSONObject()
                     .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                     .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
