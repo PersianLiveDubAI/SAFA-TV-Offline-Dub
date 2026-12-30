@@ -37,34 +37,34 @@ internal class SpeakerDiarizationEngine(context: Context) {
         require(sampleRate == 16_000) { "موتور تشخیص گوینده به صدای ۱۶ کیلوهرتز نیاز دارد." }
         require(samples.size >= sampleRate * 2) { "برای تشخیص گوینده حداقل دو ثانیه گفتار لازم است." }
 
-        val pyannote = OfflineSpeakerSegmentationPyannoteModelConfig.builder()
-            .setModel(segmentation.absolutePath)
-            .setWindowShiftRatio(0.1f)
-            .build()
-        val segmentationConfig = OfflineSpeakerSegmentationModelConfig.builder()
-            .setPyannote(pyannote)
-            .setDebug(false)
-            .build()
-        val embeddingConfig = SpeakerEmbeddingExtractorConfig.builder()
-            .setModel(embedding.absolutePath)
-            .setDebug(false)
-            .build()
-        val clustering = FastClusteringConfig.builder()
-            .setNumClusters(-1)
-            .setThreshold(0.5f)
-            .setComputeConfidence(true)
-            .build()
-        val config = OfflineSpeakerDiarizationConfig.builder()
-            .setSegmentation(segmentationConfig)
-            .setEmbedding(embeddingConfig)
-            .setClustering(clustering)
-            .setMinDurationOn(0.2f)
-            .setMinDurationOff(0.35f)
-            .build()
+        val pyannote = OfflineSpeakerSegmentationPyannoteModelConfig(
+            model = segmentation.absolutePath,
+            windowShiftRatio = 0.1f
+        )
+        val segmentationConfig = OfflineSpeakerSegmentationModelConfig(
+            pyannote = pyannote,
+            debug = false
+        )
+        val embeddingConfig = SpeakerEmbeddingExtractorConfig(
+            model = embedding.absolutePath,
+            debug = false
+        )
+        val clustering = FastClusteringConfig(
+            numClusters = -1,
+            threshold = 0.5f,
+            computeConfidence = true
+        )
+        val config = OfflineSpeakerDiarizationConfig(
+            segmentation = segmentationConfig,
+            embedding = embeddingConfig,
+            clustering = clustering,
+            minDurationOn = 0.2f,
+            minDurationOff = 0.35f
+        )
 
-        val diarizer = OfflineSpeakerDiarization(config)
+        val diarizer = OfflineSpeakerDiarization(config = config)
         try {
-            check(diarizer.sampleRate == sampleRate) { "نرخ نمونه‌برداری مدل تشخیص گوینده با صدای ورودی هماهنگ نیست." }
+            check(diarizer.sampleRate() == sampleRate) { "نرخ نمونه‌برداری مدل تشخیص گوینده با صدای ورودی هماهنگ نیست." }
             return diarizer.process(samples).map { segment ->
                 val start = segment.start
                 val end = segment.end
