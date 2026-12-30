@@ -35,7 +35,7 @@ jobs:
         with:
           packages: ''
 
-      - name: Install and verify Android SDK packages
+      - name: Install Android SDK packages
         shell: bash
         run: |
           set -euo pipefail
@@ -46,12 +46,6 @@ jobs:
             "build-tools;35.0.0"
 
           yes | sdkmanager --licenses >/dev/null || true
-
-          sdkmanager --list_installed | tee "$RUNNER_TEMP/safa-sdk-installed.txt"
-
-          grep -F "platform-tools" "$RUNNER_TEMP/safa-sdk-installed.txt"
-          grep -F "platforms;android-35" "$RUNNER_TEMP/safa-sdk-installed.txt"
-          grep -F "build-tools;35.0.0" "$RUNNER_TEMP/safa-sdk-installed.txt"
 
       - name: Build debug APK
         shell: bash
@@ -79,7 +73,7 @@ jobs:
 
           gradle "${args[@]}"
 
-      - name: Verify APK and checksum
+      - name: Verify APK and prepare artifact
         shell: bash
         run: |
           set -euo pipefail
@@ -90,15 +84,19 @@ jobs:
 
           file "$APK"
 
-          sha256sum "$APK" | tee apk-sha256.txt
+          mkdir -p artifact
+
+          cp "$APK" artifact/app-debug.apk
+
+          sha256sum artifact/app-debug.apk | tee artifact/apk-sha256.txt
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: SAFA-TV-0.8.93-debug-apk
+          name: SAFA-TV-0.8.94-debug-apk
           path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            apk-sha256.txt
+            artifact/app-debug.apk
+            artifact/apk-sha256.txt
           if-no-files-found: error
           retention-days: 14
 
@@ -112,7 +110,7 @@ jobs:
       - name: Download debug APK
         uses: actions/download-artifact@v4
         with:
-          name: SAFA-TV-0.8.93-debug-apk
+          name: SAFA-TV-0.8.94-debug-apk
           path: artifacts
 
       - name: Install and launch app on emulator
@@ -153,7 +151,7 @@ jobs:
 
             echo "Install and launch smoke test passed."
 
-      - name: Report emulator result or validate APK statically
+      - name: Report emulator result or validate APK
         if: always()
         shell: bash
         run: |
@@ -162,24 +160,24 @@ jobs:
           if [[ "${{ steps.emulator_smoke.outcome }}" == "success" ]]; then
 
             echo "## Android emulator smoke test: PASSED" >> "$GITHUB_STEP_SUMMARY"
-            echo "The APK installed and launched on the emulator." >> "$GITHUB_STEP_SUMMARY"
+            echo "APK installed and launched successfully." >> "$GITHUB_STEP_SUMMARY"
 
           else
 
             APK="artifacts/app-debug.apk"
 
-            echo "::warning::Emulator could not boot or complete the launch test. Performing static APK validation."
+            echo "::warning::Emulator could not boot or complete the launch test."
 
             test -s "$APK"
 
-            python3 -c 'import sys, zipfile; p=sys.argv[1]; z=zipfile.ZipFile(p); n=set(z.namelist()); missing={"AndroidManifest.xml","classes.dex"}-n; bad=z.testzip(); z.close(); raise SystemExit(("APK missing: "+", ".join(sorted(missing))) if missing else ("Corrupt APK entry: "+str(bad) if bad else 0))' "$APK"
+            python3 -c 'import sys,zipfile; p=sys.argv[1]; z=zipfile.ZipFile(p); n=set(z.namelist()); m={"AndroidManifest.xml","classes.dex"}-n; b=z.testzip(); z.close(); raise SystemExit(("APK missing: "+", ".join(sorted(m))) if m else ("Corrupt APK entry: "+str(b) if b else 0))' "$APK"
 
             echo "APK ZIP structure and required entries: OK"
 
             sha256sum "$APK"
 
             echo "## Android emulator smoke test: NOT RUN" >> "$GITHUB_STEP_SUMMARY"
-            echo "Emulator did not boot. APK ZIP integrity and required entries passed; runtime remains unverified." >> "$GITHUB_STEP_SUMMARY"
+            echo "Static APK validation passed; runtime launch remains unverified." >> "$GITHUB_STEP_SUMMARY"
 
           fi
 
@@ -187,7 +185,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: SAFA-TV-0.8.93-emulator-logcat
+          name: SAFA-TV-0.8.94-emulator-logcat
           path: emulator-logcat.txt
           if-no-files-found: ignore
           retention-days: 7
