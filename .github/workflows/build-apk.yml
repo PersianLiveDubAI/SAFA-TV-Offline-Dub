@@ -1,9 +1,10 @@
+
 name: SAFA TV Android Build and Reliable Smoke Test
 
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
 
 permissions:
   contents: read
@@ -13,6 +14,7 @@ jobs:
     name: Build debug APK
     runs-on: ubuntu-24.04
     timeout-minutes: 50
+
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -28,9 +30,6 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      # Leave the action's package list empty. Install SDK packages explicitly
-      # as separate quoted arguments below; multiline packages input is not safe
-      # with setup-android@v3 (it can be passed as one combined argument).
       - name: Set up Android command-line tools
         uses: android-actions/setup-android@v3
         with:
@@ -40,9 +39,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
           yes | sdkmanager --licenses >/dev/null || true
+
           sdkmanager --list_installed | tee "$RUNNER_TEMP/safa-sdk-installed.txt"
+
           grep -F "platform-tools" "$RUNNER_TEMP/safa-sdk-installed.txt"
           grep -F "platforms;android-35" "$RUNNER_TEMP/safa-sdk-installed.txt"
           grep -F "build-tools;35.0.0" "$RUNNER_TEMP/safa-sdk-installed.txt"
@@ -54,29 +60,42 @@ jobs:
           GEMINI_PROXY_TOKEN: ${{ secrets.SAFA_PROXY_TOKEN || '' }}
         run: |
           set -euo pipefail
-          args=(--no-daemon --stacktrace --warning-mode all clean :app:assembleDebug)
+
+          args=(
+            --no-daemon
+            --stacktrace
+            --warning-mode all
+            clean
+            :app:assembleDebug
+          )
+
           if [[ -n "$GEMINI_PROXY_URL" ]]; then
             args+=("-PGEMINI_PROXY_URL=$GEMINI_PROXY_URL")
           fi
+
           if [[ -n "$GEMINI_PROXY_TOKEN" ]]; then
             args+=("-PGEMINI_PROXY_TOKEN=$GEMINI_PROXY_TOKEN")
           fi
+
           gradle "${args[@]}"
 
       - name: Verify APK and checksum
         shell: bash
         run: |
           set -euo pipefail
+
           APK="app/build/outputs/apk/debug/app-debug.apk"
+
           test -s "$APK"
+
           file "$APK"
+
           sha256sum "$APK" | tee apk-sha256.txt
-          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: SAFA-TV-0.8.92-debug-apk
+          name: SAFA-TV-0.8.93-debug-apk
           path: |
             app/build/outputs/apk/debug/app-debug.apk
             apk-sha256.txt
@@ -88,15 +107,14 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 35
+
     steps:
       - name: Download debug APK
         uses: actions/download-artifact@v4
         with:
-          name: SAFA-TV-0.8.92-debug-apk
+          name: SAFA-TV-0.8.93-debug-apk
           path: artifacts
 
-      # The emulator action provisions the emulator, platform tools and system
-      # image itself. Avoid a second setup-android package installation here.
       - name: Install and launch app on emulator
         id: emulator_smoke
         continue-on-error: true
@@ -111,20 +129,28 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: |
             set -euo pipefail
+
             adb install -r artifacts/app-debug.apk
+
             adb shell am force-stop com.safatv.offlinedub || true
+
             adb shell monkey -p com.safatv.offlinedub 1
+
             sleep 20
+
             if ! adb shell pidof com.safatv.offlinedub >/dev/null; then
               echo "App process did not remain alive after launch."
               adb logcat -d -t 8000 > emulator-logcat.txt
               exit 1
             fi
+
             adb logcat -d -t 8000 > emulator-logcat.txt
-            if grep -E "FATAL EXCEPTION|Process: com\\.safatv\\.offlinedub" emulator-logcat.txt; then
+
+            if grep -E "FATAL EXCEPTION|Process: com\.safatv\.offlinedub" emulator-logcat.txt; then
               echo "App crash detected."
               exit 1
             fi
+
             echo "Install and launch smoke test passed."
 
       - name: Report emulator result or validate APK statically
@@ -132,39 +158,36 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           if [[ "${{ steps.emulator_smoke.outcome }}" == "success" ]]; then
+
             echo "## Android emulator smoke test: PASSED" >> "$GITHUB_STEP_SUMMARY"
             echo "The APK installed and launched on the emulator." >> "$GITHUB_STEP_SUMMARY"
+
           else
+
             APK="artifacts/app-debug.apk"
-            echo "::warning::Android emulator could not boot or complete the launch test on this runner. Falling back to APK signature and manifest checks; runtime launch remains unverified."
+
+            echo "::warning::Emulator could not boot or complete the launch test. Performing static APK validation."
+
             test -s "$APK"
-            # This job is isolated from the build job; build-tools are not guaranteed
-            # to exist here. Validate the APK as a ZIP and compare its SHA-256 with
-            # the checksum produced by the successful build job instead of invoking
-            # missing aapt/apksigner binaries.
-            python3 - "$APK" <<'PY'
-            import hashlib, sys, zipfile
-            apk = sys.argv[1]
-            with zipfile.ZipFile(apk) as z:
-                names = set(z.namelist())
-                if "AndroidManifest.xml" not in names or "classes.dex" not in names:
-                    raise SystemExit("APK is missing AndroidManifest.xml or classes.dex")
-                bad = z.testzip()
-                if bad:
-                    raise SystemExit(f"Corrupt APK entry: {bad}")
-            print("APK ZIP structure and required entries: OK")
-            PY
-            sha256sum "$APK" | tee emulator-apk-sha256.txt
+
+            python3 -c 'import sys, zipfile; p=sys.argv[1]; z=zipfile.ZipFile(p); n=set(z.namelist()); missing={"AndroidManifest.xml","classes.dex"}-n; bad=z.testzip(); z.close(); raise SystemExit(("APK missing: "+", ".join(sorted(missing))) if missing else ("Corrupt APK entry: "+str(bad) if bad else 0))' "$APK"
+
+            echo "APK ZIP structure and required entries: OK"
+
+            sha256sum "$APK"
+
             echo "## Android emulator smoke test: NOT RUN" >> "$GITHUB_STEP_SUMMARY"
-            echo "The emulator did not boot. APK archive integrity and required entries were checked; signature/runtime launch remain unverified in this job." >> "$GITHUB_STEP_SUMMARY"
+            echo "Emulator did not boot. APK ZIP integrity and required entries passed; runtime remains unverified." >> "$GITHUB_STEP_SUMMARY"
+
           fi
 
       - name: Upload emulator logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: SAFA-TV-0.8.92-emulator-logcat
+          name: SAFA-TV-0.8.93-emulator-logcat
           path: emulator-logcat.txt
           if-no-files-found: ignore
           retention-days: 7
