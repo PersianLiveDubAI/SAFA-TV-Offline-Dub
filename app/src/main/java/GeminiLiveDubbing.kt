@@ -21,6 +21,35 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+
+/** Convert Google/Cloudflare JSON or HTML error pages into a short actionable message. */
+internal fun summarizeGeminiHttpError(statusCode: Int, responseBody: String): String {
+    val body = responseBody.take(6000)
+    val jsonMessage = runCatching {
+        org.json.JSONObject(body).optJSONObject("error")?.optString("message").orEmpty()
+    }.getOrDefault("")
+    val htmlTitle = Regex("(?is)<title[^>]*>(.*?)</title>")
+        .find(body)?.groupValues?.getOrNull(1)?.replace(Regex("<[^>]+>"), " ")?.trim().orEmpty()
+    val plainText = body
+        .replace(Regex("(?is)<script[^>]*>.*?</script>"), " ")
+        .replace(Regex("(?is)<style[^>]*>.*?</style>"), " ")
+        .replace(Regex("(?is)<[^>]+>"), " ")
+        .replace("&nbsp;", " ").replace("&amp;", "&")
+        .replace(Regex("\\s+"), " ").trim()
+    val detail = jsonMessage.ifBlank { htmlTitle.ifBlank { plainText.take(280) } }
+        .ifBlank { "پاسخ خطای خالی از سرور" }
+    val hint = when (statusCode) {
+        400 -> "ساختار درخواست یا نام مدل را بررسی کنید."
+        401 -> "کلید API معتبر نیست یا غیرفعال شده است؛ کلید AI Studio را بررسی کنید."
+        403 -> "دسترسی از سمت Google رد شده است؛ محدودیت پروژه/کلید، فعال بودن Gemini API، وضعیت حساب و دسترسی مدل را در AI Studio بررسی کنید. این مورد با تغییر کد برنامه به‌تنهایی رفع نمی‌شود."
+        404 -> "مدل یا مسیر API برای این پروژه در دسترس نیست؛ مدل‌های مجاز پروژه را بررسی کنید."
+        429 -> "سهمیه یا محدودیت نرخ درخواست‌ها پر شده است."
+        500, 502, 503, 504 -> "سرویس Google یا واسط موقتاً در دسترس نیست؛ اتصال مجدد انجام می‌شود."
+        else -> "وضعیت دسترسی API و اتصال شبکه را بررسی کنید."
+    }
+    return "Gemini HTTP $statusCode: $detail. $hint"
+}
+
 /**
  * True streaming Persian live translation using Gemini Live API.
  * Input is 16 kHz mono PCM; output is streamed 24 kHz mono PCM.
@@ -35,12 +64,11 @@ class GeminiLiveDubbing(
     private val proxyToken: String = BuildConfig.GEMINI_PROXY_TOKEN
 ) {
     companion object {
-        // API-key-compatible conversational Live model. The translation task is
-        // specified in systemInstruction; do not use the Vertex-only Live Translate model.
-        private const val TRANSLATE_MODEL = "models/gemini-3.8-live"
-        // Supported Gemini Live native-audio fallback for projects where the primary
-        // Live model is not enabled.
-        private const val FALLBACK_MODEL = "models/gemini-live-2.5-flash-native-audio"
+        // Current production Live model for the Gemini Developer API.
+        // Translation behavior is specified in systemInstruction.
+        private const val TRANSLATE_MODEL = "models/gemini-live-1"
+        // Compatibility fallback for projects where Live 1 is not yet enabled.
+        private const val FALLBACK_MODEL = "models/gemini-3.8-live"
         private const val INPUT_RATE = 16_000
         private const val OUTPUT_RATE = 24_000
         private const val INPUT_CHUNK_SAMPLES = INPUT_RATE / 10 // 100 ms
@@ -65,7 +93,7 @@ class GeminiLiveDubbing(
     // A full translated sentence is several chunks of PCM (24 kHz, ~200ms each).
     // Keep a bounded 32-chunk jitter buffer: larger than the previous 24-slot
     // queue to absorb short network bursts without allowing unbounded latency.
-    private val outputQueue = ArrayBlockingQueue<ByteArray>(32)
+    private val outputQueue = ArrayBlockingQueue<ByteArray>(48)
 
     private val inputWorker = Thread({ sendInputLoop() }, "Safa-LiveTranslate-Input").apply {
         isDaemon = true
@@ -370,7 +398,13 @@ class GeminiLiveDubbing(
                     // The Live API requires setupComplete before any realtimeInput.
                     val current = socket
                     if (hasConnected && current != null && !current.send(packet.toString())) {
-                        onStatus("ارسال صدای شبکه به موتور ترجمه ناموفق بود؛ در حال انتظار برای اتصال.")
+                        onStatus("ارسال صدای شبکه ناموفق شد؛ اتصال دوباره برقرار می‌شود.")
+                        if (socket === current) {
+                            socket = null
+                            current.cancel()
+                        }
+                        discardStaleAudio()
+                        if (!closed.get()) scheduleReconnect()
                     }
                     filled = 0
                 }
