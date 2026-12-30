@@ -2,7 +2,7 @@
  * SAFA TV - Gemini Live WebSocket Relay (safe diagnostics)
  * Secrets and credential values are NEVER logged or returned.
  */
-const VERSION = "5.8.16-gemini-diagnostics";
+const VERSION = "5.8.17-api-key-live-fix";
 const GEMINI_LIVE_URL =
   "https://generativelanguage.googleapis.com/ws/" +
   "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
