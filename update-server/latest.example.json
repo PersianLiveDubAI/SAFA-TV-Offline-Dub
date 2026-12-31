@@ -1,1 +1,7 @@
-
+{
+  "versionCode": 111,
+  "versionName": "0.8.105",
+  "apkUrl": "https://YOUR-APK-HOST.example/safa/app-release.apk",
+  "sha256": "REPLACE_WITH_REAL_SHA256",
+  "notes": "توضیحات نسخه جدید"
+}
