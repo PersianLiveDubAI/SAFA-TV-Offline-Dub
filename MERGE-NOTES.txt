@@ -2,7 +2,7 @@ SAFA TV 0.8.105 / 111
 Base: SAFA-TV-Offline-Dub-main.zip supplied by user.
 Dubbing files retained from base, including OfflineLanguageTools.kt and GeminiLiveDubbing.kt.
 Updater UI integration imported from SAFA-TV-smart-update-telegram-source.zip.
-Manifest URL: https://persianlivedubai.github.io/safa-tv-update/latest.json
+Manifest endpoint: obfuscated in SafaUpdater.kt (not secret)
 Support: https://t.me/Tnhabrayto
 Build, device testing, APK signing and live manifest validation not performed.
 Gradle wrapper absent in input. Configure signing with original key for upgrade compatibility.
