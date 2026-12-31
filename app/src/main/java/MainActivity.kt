@@ -272,7 +272,7 @@ class MainActivity : ComponentActivity() {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         window.statusBarColor = android.graphics.Color.rgb(16, 8, 33)
         window.navigationBarColor = android.graphics.Color.rgb(16, 8, 33)
-        setContent { SafaTheme { SafaTvApp() } }
+        setContent { SafaTheme { SafaTvApp(); SafaUpdater(auto = true) } }
     }
 }
 
@@ -1830,6 +1830,7 @@ private fun MoviesPanel(
         Spacer(Modifier.height(6.dp))
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement=Arrangement.spacedBy(8.dp)) {
             run {
+                SafaUpdater()
                 Text("مدیریت فهرست‌های M3U", color=Gold, fontWeight=FontWeight.Bold)
                 Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick=onPickFile, modifier=Modifier.weight(1f)) { Text("افزودن فایل M3U") }

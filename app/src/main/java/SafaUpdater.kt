@@ -1,0 +1,148 @@
+package com.safatv.offlinedub
+
+import android.app.DownloadManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Environment
+import android.provider.Settings
+import androidx.compose.material3.*
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.URL
+import java.security.MessageDigest
+import javax.net.ssl.HttpsURLConnection
+
+// Replace with your own HTTPS release-manifest URL before distributing.
+// Example: https://your-domain.example/safa/latest.json
+private const val UPDATE_MANIFEST_URL = "https://persianlivedubai.github.io/safa-tv-update/latest.json"
+private const val UPDATE_SUPPORT_URL = "https://t.me/Tnhabrayto"
+
+private fun openUpdateSupport(ctx: Context) {
+    try {
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(UPDATE_SUPPORT_URL)))
+    } catch (_: android.content.ActivityNotFoundException) {
+        android.widget.Toast.makeText(ctx, "مرورگر یا تلگرام در دسترس نیست.", android.widget.Toast.LENGTH_LONG).show()
+    }
+}
+
+private data class Release(val code: Long, val name: String, val url: String, val hash: String, val notes: String)
+
+private fun checkRelease(ctx: Context): Release? {
+    val u = URL(UPDATE_MANIFEST_URL)
+    require(u.protocol == "https")
+    val c = u.openConnection() as HttpsURLConnection
+    c.connectTimeout = 15000; c.readTimeout = 15000
+    try {
+        require(c.responseCode == 200) { "خطای سرور: ${c.responseCode}" }
+        val j = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+        val apk = URL(j.getString("apkUrl"))
+        val hash = j.getString("sha256").lowercase()
+        require(apk.protocol == "https" && hash.matches(Regex("[0-9a-f]{64}")))
+        val current = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+        @Suppress("DEPRECATION")
+        val version = if (android.os.Build.VERSION.SDK_INT >= 28) current.longVersionCode else current.versionCode.toLong()
+        val r = Release(j.getLong("versionCode"), j.getString("versionName"), apk.toString(), hash, j.optString("notes"))
+        return r.takeIf { it.code > version }
+    } finally { c.disconnect() }
+}
+
+private fun verified(ctx: Context, dm: DownloadManager, id: Long, expected: String): Boolean {
+    val md = MessageDigest.getInstance("SHA-256")
+    dm.openDownloadedFile(id).use { fd ->
+        java.io.FileInputStream(fd.fileDescriptor).use { input ->
+            val buf = ByteArray(65536)
+            while (true) { val n = input.read(buf); if (n < 0) break; md.update(buf, 0, n) }
+        }
+    }
+    return md.digest().joinToString("") { "%02x".format(it) } == expected
+}
+
+@Composable
+internal fun SafaUpdater(auto: Boolean = false) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var release by remember { mutableStateOf<Release?>(null) }
+    var status by remember { mutableStateOf("") }
+    var progress by remember { mutableIntStateOf(-1) }
+    var ready by remember { mutableStateOf<Uri?>(null) }
+    var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    fun check(automatic: Boolean) {
+        if (!automatic) status = "در حال بررسی…"
+        job?.cancel()
+        job = scope.launch {
+            try {
+                val r = withContext(Dispatchers.IO) { checkRelease(ctx) }
+                release = r
+                if (!automatic) status = if (r == null) "برنامه به‌روز است." else ""
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (!automatic) status = e.message ?: "بررسی ناموفق بود."
+            }
+        }
+    }
+    LaunchedEffect(auto) { if (auto) check(true) }
+    if (!auto) {
+        Text("بروزرسانی SAFA TV", style = MaterialTheme.typography.titleMedium)
+        OutlinedButton(onClick = { check(false) }) { Text("بررسی نسخه جدید") }
+        if (status.isNotBlank()) Text(status)
+        TextButton(onClick = { openUpdateSupport(ctx) }) { Text("تماس برای پشتیبانی آپدیت: @Tnhabrayto") }
+        if (progress >= 0) { LinearProgressIndicator(progress = { progress / 100f }); Text("دانلود: $progress٪") }
+    }
+    if (ready != null) Button(onClick = {
+            if (android.os.Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
+                ctx.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.packageName)))
+            } else {
+                ctx.startActivity(Intent(Intent.ACTION_INSTALL_PACKAGE).setDataAndType(ready, "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            }
+        }) { Text("نصب نسخه جدید") }
+    if (status.isNotBlank() && auto) Text(status)
+    release?.let { r ->
+        AlertDialog(onDismissRequest = { release = null }, title = { Text("نسخه جدید SAFA TV: ${r.name}") },
+            text = { Column {
+                Text(r.notes)
+                TextButton(onClick = { openUpdateSupport(ctx) }) { Text("پشتیبانی تلگرام: @Tnhabrayto") }
+            } },
+            confirmButton = { TextButton(onClick = {
+                release = null
+                job?.cancel()
+                job = scope.launch {
+                    val dm = ctx.getSystemService(DownloadManager::class.java)
+                    var id = -1L
+                    try {
+                        id = dm.enqueue(DownloadManager.Request(Uri.parse(r.url)).setTitle("SAFA TV ${r.name}").setDestinationInExternalFilesDir(ctx, Environment.DIRECTORY_DOWNLOADS, "safa-${r.code}.apk"))
+                        while (true) {
+                            val c = dm.query(DownloadManager.Query().setFilterById(id))
+                            val state = c.use {
+                                if (!it.moveToFirst()) DownloadManager.STATUS_FAILED to 0
+                                else {
+                                    val st = it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                                    val done = it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                                    val total = it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                                    st to (if (total > 0) (done * 100 / total).toInt() else 0)
+                                }
+                            }
+                            progress = state.second
+                            if (state.first == DownloadManager.STATUS_FAILED) error("دانلود ناموفق بود.")
+                            if (state.first == DownloadManager.STATUS_SUCCESSFUL) break
+                            delay(700)
+                        }
+                        val ok = withContext(Dispatchers.IO) { verified(ctx, dm, id, r.hash) }
+                        if (!ok) { dm.remove(id); error("هش فایل مطابقت ندارد.") }
+                        ready = dm.getUriForDownloadedFile(id)
+                        status = "دانلود و بررسی سلامت انجام شد. دکمه نصب را بزنید."
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        status = e.message ?: "خطا در دانلود"
+                    } finally { progress = -1 }
+                }
+            }) { Text("دانلود و نصب") } },
+            dismissButton = { TextButton(onClick = { release = null }) { Text("بعداً") } })
+    }
+}
