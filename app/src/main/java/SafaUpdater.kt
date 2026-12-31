@@ -34,7 +34,19 @@ private fun openUpdateSupport(ctx: Context) {
 private data class Release(val code: Long, val name: String, val url: String, val hash: String, val notes: String)
 
 private fun checkRelease(ctx: Context): Release? {
-    val u = URL(updateManifestUrl())
+    val primary = updateManifestUrl()
+    val mirror = primary.replace("https://persianlivedubai.github.io/safa-tv-update/",
+        "https://raw.githubusercontent.com/PersianLiveDubAI/safa-tv-update/refs/heads/main/")
+    var last: Exception? = null
+    for (endpoint in listOf(primary, mirror)) {
+        try { return checkReleaseAt(ctx, endpoint) }
+        catch (e: Exception) { last = e }
+    }
+    throw last ?: IllegalStateException("سرور آپدیت پاسخ نداد")
+}
+
+private fun checkReleaseAt(ctx: Context, endpoint: String): Release? {
+    val u = URL(endpoint)
     require(u.protocol == "https")
     val c = u.openConnection() as HttpsURLConnection
     c.connectTimeout = 15000; c.readTimeout = 15000
@@ -119,7 +131,7 @@ internal fun SafaUpdater(auto: Boolean = false) {
                 if (!automatic) status = if (r == null) "برنامه به‌روز است." else ""
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                if (!automatic) { manualUpdate = false; status = "بررسی به‌روزرسانی ناموفق بود؛ اتصال اینترنت را بررسی کنید." }
+                if (!automatic) { manualUpdate = false; status = "بررسی به‌روزرسانی ناموفق بود: ${e.localizedMessage ?: "خطای نامشخص"}" }
             }
         }
     }

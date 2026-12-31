@@ -1300,6 +1300,7 @@ fun OfflineLanguageTools(
     LaunchedEffect(offlineDub, selected, selectedVoiceId, modelReady, voiceReady, localAssetsChecked) {
         if (!offlineDub) {
             stopEngines()
+            loopJob?.cancelAndJoin()
             status = "دوبله آفلاین خاموش است."
             return@LaunchedEffect
         }
@@ -1315,15 +1316,27 @@ fun OfflineLanguageTools(
         // Wait for the previous native Sherpa session to release its handles
         // before opening another one (for example after quickly changing language).
         loopJob?.cancelAndJoin()
-        loopJob = scope.launch(Dispatchers.IO) {
+        val currentLoop = launch(Dispatchers.IO) {
             try {
                 startOfflineLoop(selected)
+                withContext(Dispatchers.Main) {
+                    if (offlineDub) status = "پردازش دوبله آفلاین متوقف شد؛ برای شروع دوباره دکمه دوبله را بزنید."
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                status = "خطای موتور آفلاین: ${e.localizedMessage ?: "نامشخص"}"
-                onOfflineDubChange(false)
+                withContext(Dispatchers.Main) {
+                    status = "خطای موتور آفلاین: ${e.localizedMessage ?: "نامشخص"}"
+                    onOfflineDubChange(false)
+                }
             }
+        }
+        loopJob = currentLoop
+        try {
+            currentLoop.join()
+        } finally {
+            withContext(NonCancellable) { currentLoop.cancelAndJoin() }
+            if (loopJob === currentLoop) loopJob = null
         }
     }
 

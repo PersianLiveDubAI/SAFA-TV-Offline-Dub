@@ -454,10 +454,10 @@ private fun SafaTvMainApp() {
                 enableAudioOutputPlaybackParams: Boolean
             ): AudioSink {
                 return DefaultAudioSink.Builder(context)
-                    // Prefer 32-bit float output when the decoder/device path supports it.
+                    // Use the standard PCM processing chain so TeeAudioProcessor always sees decoded audio.
                     // Keep playback-rate handling in ExoPlayer rather than device-dependent
                     // AudioTrack playback parameters; normal playback remains 1.0x.
-                    .setEnableFloatOutput(true)
+                    .setEnableFloatOutput(false)
                     // TeeAudioProcessor is Media3's pass-through tap: it observes PCM for
                     // dubbing while forwarding the original samples unchanged to AudioTrack.
                     .setAudioProcessors(arrayOf(pcmTapProcessor))
