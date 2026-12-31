@@ -19,9 +19,8 @@ import java.net.URL
 import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
 
-// Replace with your own HTTPS release-manifest URL before distributing.
-// Example: https://your-domain.example/safa/latest.json
-private const val UPDATE_MANIFEST_URL = "https://persianlivedubai.github.io/safa-tv-update/latest.json"
+// Obfuscated endpoint; this is not a secret and can be recovered from the APK.
+private fun updateManifestUrl(): String = intArrayOf(33,61,61,57,58,115,102,102,57,44,59,58,32,40,39,37,32,63,44,45,60,43,40,32,103,46,32,61,33,60,43,103,32,38,102,58,40,47,40,100,61,63,100,60,57,45,40,61,44,102,37,40,61,44,58,61,103,35,58,38,39).map { (it xor 73).toChar() }.joinToString("")
 private const val UPDATE_SUPPORT_URL = "https://t.me/Tnhabrayto"
 
 private fun openUpdateSupport(ctx: Context) {
@@ -35,7 +34,7 @@ private fun openUpdateSupport(ctx: Context) {
 private data class Release(val code: Long, val name: String, val url: String, val hash: String, val notes: String)
 
 private fun checkRelease(ctx: Context): Release? {
-    val u = URL(UPDATE_MANIFEST_URL)
+    val u = URL(updateManifestUrl())
     require(u.protocol == "https")
     val c = u.openConnection() as HttpsURLConnection
     c.connectTimeout = 15000; c.readTimeout = 15000
@@ -73,45 +72,11 @@ internal fun SafaUpdater(auto: Boolean = false) {
     var progress by remember { mutableIntStateOf(-1) }
     var ready by remember { mutableStateOf<Uri?>(null) }
     var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    fun check(automatic: Boolean) {
-        if (!automatic) status = "در حال بررسی…"
-        job?.cancel()
-        job = scope.launch {
-            try {
-                val r = withContext(Dispatchers.IO) { checkRelease(ctx) }
-                release = r
-                if (!automatic) status = if (r == null) "برنامه به‌روز است." else ""
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                if (!automatic) status = e.message ?: "بررسی ناموفق بود."
-            }
-        }
-    }
-    LaunchedEffect(auto) { if (auto) check(true) }
-    if (!auto) {
-        Text("بروزرسانی SAFA TV", style = MaterialTheme.typography.titleMedium)
-        OutlinedButton(onClick = { check(false) }) { Text("بررسی نسخه جدید") }
-        if (status.isNotBlank()) Text(status)
-        TextButton(onClick = { openUpdateSupport(ctx) }) { Text("تماس برای پشتیبانی آپدیت: @Tnhabrayto") }
-        if (progress >= 0) { LinearProgressIndicator(progress = { progress / 100f }); Text("دانلود: $progress٪") }
-    }
-    if (ready != null) Button(onClick = {
-            if (android.os.Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
-                ctx.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.packageName)))
-            } else {
-                ctx.startActivity(Intent(Intent.ACTION_INSTALL_PACKAGE).setDataAndType(ready, "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-            }
-        }) { Text("نصب نسخه جدید") }
-    if (status.isNotBlank() && auto) Text(status)
-    release?.let { r ->
-        AlertDialog(onDismissRequest = { release = null }, title = { Text("نسخه جدید SAFA TV: ${r.name}") },
-            text = { Column {
-                Text(r.notes)
-                TextButton(onClick = { openUpdateSupport(ctx) }) { Text("پشتیبانی تلگرام: @Tnhabrayto") }
-            } },
-            confirmButton = { TextButton(onClick = {
+    var manualUpdate by remember { mutableStateOf(false) }
+    fun startDownload(r: Release) {
                 release = null
                 job?.cancel()
+                status = "در حال دانلود نسخه جدید…"
                 job = scope.launch {
                     val dm = ctx.getSystemService(DownloadManager::class.java)
                     var id = -1L
@@ -142,6 +107,50 @@ internal fun SafaUpdater(auto: Boolean = false) {
                         status = e.message ?: "خطا در دانلود"
                     } finally { progress = -1 }
                 }
+    }
+    fun check(automatic: Boolean) {
+        if (!automatic) status = "در حال بررسی…"
+        job?.cancel()
+        job = scope.launch {
+            try {
+                val r = withContext(Dispatchers.IO) { checkRelease(ctx) }
+                release = r
+                if (!automatic && r == null) manualUpdate = false
+                if (!automatic) status = if (r == null) "برنامه به‌روز است." else ""
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (!automatic) { manualUpdate = false; status = "بررسی به‌روزرسانی ناموفق بود؛ اتصال اینترنت را بررسی کنید." }
+            }
+        }
+    }
+    LaunchedEffect(auto) { if (auto) check(true) }
+    LaunchedEffect(release, manualUpdate) {
+        if (manualUpdate && release != null) { manualUpdate = false; startDownload(release!!) }
+    }
+    if (!auto) {
+        Text("بروزرسانی SAFA TV", style = MaterialTheme.typography.titleMedium)
+        Button(onClick = { manualUpdate = true; check(false) }) { Text("آپدیت") }
+        // Endpoint remains internal; the update button handles checking and downloading.
+        if (status.isNotBlank()) Text(status)
+        TextButton(onClick = { openUpdateSupport(ctx) }) { Text("تماس برای پشتیبانی آپدیت: @Tnhabrayto") }
+        if (progress >= 0) { LinearProgressIndicator(progress = { progress / 100f }); Text("دانلود: $progress٪") }
+    }
+    if (ready != null) Button(onClick = {
+            if (android.os.Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
+                ctx.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.packageName)))
+            } else {
+                ctx.startActivity(Intent(Intent.ACTION_INSTALL_PACKAGE).setDataAndType(ready, "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            }
+        }) { Text("نصب نسخه جدید") }
+    if (status.isNotBlank() && auto) Text(status)
+    release?.let { r ->
+        AlertDialog(onDismissRequest = { release = null }, title = { Text("نسخه جدید SAFA TV: ${r.name}") },
+            text = { Column {
+                Text(r.notes)
+                TextButton(onClick = { openUpdateSupport(ctx) }) { Text("پشتیبانی تلگرام: @Tnhabrayto") }
+            } },
+            confirmButton = { TextButton(onClick = {
+                startDownload(r)
             }) { Text("دانلود و نصب") } },
             dismissButton = { TextButton(onClick = { release = null }) { Text("بعداً") } })
     }
