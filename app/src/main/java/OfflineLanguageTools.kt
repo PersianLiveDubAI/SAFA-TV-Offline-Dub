@@ -830,7 +830,7 @@ fun OfflineLanguageTools(
             "موتور صدای فارسی $selectedVoiceId فعال است. $alternateVoiceNote"
         }
         listening = true
-        status = "شنود صدای داخلی ExoPlayer فعال است؛ ضبط در زمان پردازش متوقف نمی‌شود."
+        status = "شنود صدای داخلی شبکه فعال شد؛ منتظر گفتار قابل‌تشخیص از پخش‌کننده هستم…"
 
         val audioChunks = Channel<ShortArray>(capacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         // Keep only a short backlog. A long FIFO made the dub play tens of seconds late
@@ -840,7 +840,18 @@ fun OfflineLanguageTools(
             // Never block ExoPlayer's audio thread. If the CPU falls behind, drop this chunk.
             audioChunks.trySend(samples)
         }
+        val captureCountAtStart = PlayerAudioTap.capturedChunkCount()
         PlayerAudioTap.addListener(tapListener)
+        // Detect a broken/missing player tap instead of reporting that dubbing is
+        // active while Whisper is actually receiving silence/no PCM at all.
+        val captureMonitor = launch(Dispatchers.Default) {
+            delay(6_000)
+            if (PlayerAudioTap.capturedChunkCount() <= captureCountAtStart) {
+                withContext(Dispatchers.Main) {
+                    status = "صدای PCM از پخش‌کننده دریافت نشد؛ شبکه را دوباره پخش کنید و مطمئن شوید صدای خود برنامه فعال است."
+                }
+            }
+        }
 
         // Bounded low-latency stages: ASR, translation/TTS generation, and playback
         // run independently so the next sentence can be prepared while the current one plays.
@@ -924,9 +935,9 @@ fun OfflineLanguageTools(
                         }
                         val hasLetters = cleaned.any { it.isLetter() }
                         val qualityOk = hasLetters && meaningfulTokens.isNotEmpty() &&
-                            (tokenCount >= 2 || (tokenCount == 1 && rms >= 0.0030f))
+                            (tokenCount >= 2 || (tokenCount == 1 && rms >= 0.0018f))
 
-                        if (cleaned.isNotBlank() && qualityOk && rms >= 0.0018f && !tooSoonDuplicate) {
+                        if (cleaned.isNotBlank() && qualityOk && rms >= 0.0010f && !tooSoonDuplicate) {
                             lastAcceptedText = normalized
                             lastRawText = cleaned
                             lastAcceptedAt = now
@@ -1020,7 +1031,7 @@ fun OfflineLanguageTools(
         var quietSamples = 0
         var speechSamples = 0
         var speechSeen = false
-        var noiseFloor = 0.0022f
+        var noiseFloor = 0.0012f
         // Ordering/sentence pause is handled by the sentence buffer, so the VAD can
         // A slightly longer endpoint avoids cutting final syllables and clauses.
         // Keep windows bounded so Whisper Base remains practical on mid-range phones.
@@ -1038,12 +1049,15 @@ fun OfflineLanguageTools(
                     energy += value * value
                 }
                 val rms = kotlin.math.sqrt(energy / chunk.size).toFloat()
-                val threshold = maxOf(0.0013f, noiseFloor * 1.55f)
+                // Live TV streams often arrive at a much lower level than microphone input.
+                // The old fixed 0.0013 floor rejected quiet dialogue indefinitely, so
+                // use a lower adaptive threshold while retaining a noise-floor margin.
+                val threshold = maxOf(0.00065f, noiseFloor * 1.30f)
                 val voiced = rms > threshold
 
                 if (!speechSeen) {
                     if (!voiced) {
-                        noiseFloor = (noiseFloor * 0.94f + rms * 0.06f).coerceIn(0.0006f, 0.009f)
+                        noiseFloor = (noiseFloor * 0.94f + rms * 0.06f).coerceIn(0.00035f, 0.006f)
                         for (sample in chunk) {
                             preRoll[preWrite] = sample.toFloat() / 32768.0f
                             preWrite = (preWrite + 1) % preRoll.size
@@ -1084,6 +1098,7 @@ fun OfflineLanguageTools(
                 }
             }
         } finally {
+            captureMonitor.cancel()
             PlayerAudioTap.removeListener(tapListener)
             audioChunks.close()
             phraseQueue.close()

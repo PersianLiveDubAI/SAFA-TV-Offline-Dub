@@ -1,13 +1,13 @@
 package com.safatv.offlinedub
 
 import androidx.media3.common.C
-import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 
 /** PCM observers are always called from a dedicated worker, never ExoPlayer's audio thread. */
@@ -21,12 +21,16 @@ object PlayerAudioTap {
     )
 
     private val listeners = CopyOnWriteArrayList<(ShortArray) -> Unit>()
-    private val queue = ArrayBlockingQueue<PcmChunk>(16)
-    // Reuse PCM buffers so the player's render thread does not allocate a new array per block.
-    private val bufferPool = ArrayBlockingQueue<ByteArray>(24)
+    // A short bounded queue absorbs normal scheduling jitter without allowing the
+    // dubbing pipeline to build up seconds of stale live-TV audio.
+    private val queue = ArrayBlockingQueue<PcmChunk>(64)
+    private val bufferPool = ArrayBlockingQueue<ByteArray>(64)
+    private val receivedChunks = AtomicLong(0)
+    private val droppedChunks = AtomicLong(0)
+    private val deliveredSamples = AtomicLong(0)
     @Volatile private var workerStarted = false
 
-    fun addListener(listener: (ShortArray) -> Unit) { listeners.add(listener) }
+    fun addListener(listener: (ShortArray) -> Unit) { listeners.addIfAbsent(listener) }
     fun removeListener(listener: (ShortArray) -> Unit) {
         listeners.remove(listener)
         if (listeners.isEmpty()) {
@@ -35,38 +39,62 @@ object PlayerAudioTap {
     }
     internal fun hasListeners(): Boolean = listeners.isNotEmpty()
 
+    /** Number of PCM blocks observed from ExoPlayer since process start. */
+    fun capturedChunkCount(): Long = receivedChunks.get()
+
     private fun acquireBuffer(required: Int): ByteArray {
-        // PCM block sizes are normally stable; a single non-blocking pool read keeps
-        // the ExoPlayer render thread free of queue scans and unnecessary lock traffic.
-        val candidate = bufferPool.poll()
-        if (candidate == null) return ByteArray(required)
-        if (candidate.size >= required) return candidate
-        bufferPool.offer(candidate)
-        return ByteArray(required)
+        val candidate = bufferPool.poll() ?: return ByteArray(required)
+        return if (candidate.size >= required) candidate else ByteArray(required).also { bufferPool.offer(candidate) }
     }
 
     private fun recycle(chunk: PcmChunk?) {
         if (chunk != null && chunk.bytes.size <= 256 * 1024) bufferPool.offer(chunk.bytes)
     }
 
-    /**
-     * Copies only the current PCM block on the render thread. Downmixing and resampling
-     * are deferred to a bounded worker queue; stale observation blocks are dropped under load.
-     * The original PCM is passed through unchanged by PlayerPcmTapProcessor below.
-     */
+    private fun bytesPerSample(encoding: Int): Int = when (encoding) {
+        C.ENCODING_PCM_8BIT -> 1
+        C.ENCODING_PCM_16BIT -> 2
+        C.ENCODING_PCM_24BIT -> 3
+        C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 4
+        else -> 0
+    }
+
+    /** Copies the current PCM block; never blocks ExoPlayer's render thread. */
     internal fun enqueuePcm(buffer: ByteBuffer, sampleRate: Int, channels: Int, encoding: Int) {
-        if (listeners.isEmpty() || !buffer.hasRemaining() || sampleRate <= 0 || channels <= 0) return
-        if (encoding != C.ENCODING_PCM_16BIT && encoding != C.ENCODING_PCM_FLOAT) return
+        val bps = bytesPerSample(encoding)
+        if (listeners.isEmpty() || !buffer.hasRemaining() || sampleRate <= 0 || channels <= 0 || bps == 0) return
         val source = buffer.duplicate()
         val length = source.remaining()
-        val bytes = acquireBuffer(length)
-        source.get(bytes, 0, length)
-        val chunk = PcmChunk(bytes, length, sampleRate, channels, encoding)
+        val usableLength = length - (length % (bps * channels))
+        if (usableLength <= 0) return
+        val bytes = acquireBuffer(usableLength)
+        source.get(bytes, 0, usableLength)
+        val chunk = PcmChunk(bytes, usableLength, sampleRate, channels, encoding)
+        receivedChunks.incrementAndGet()
         if (!queue.offer(chunk)) {
             recycle(queue.poll())
-            if (!queue.offer(chunk)) recycle(chunk)
+            droppedChunks.incrementAndGet()
+            if (!queue.offer(chunk)) {
+                droppedChunks.incrementAndGet()
+                recycle(chunk)
+            }
         }
         startWorker()
+    }
+
+    private fun readSample(input: ByteBuffer, offset: Int, encoding: Int): Float = when (encoding) {
+        C.ENCODING_PCM_FLOAT -> input.getFloat(offset).coerceIn(-1f, 1f)
+        C.ENCODING_PCM_8BIT -> ((input.get(offset).toInt() and 0xff) - 128) / 128f
+        C.ENCODING_PCM_16BIT -> input.getShort(offset).toFloat() / 32768f
+        C.ENCODING_PCM_24BIT -> {
+            var value = (input.get(offset).toInt() and 0xff) or
+                ((input.get(offset + 1).toInt() and 0xff) shl 8) or
+                ((input.get(offset + 2).toInt() and 0xff) shl 16)
+            if ((value and 0x800000) != 0) value = value or -0x1000000
+            value / 8388608f
+        }
+        C.ENCODING_PCM_32BIT -> input.getInt(offset).toDouble().div(2147483648.0).toFloat()
+        else -> 0f
     }
 
     @Synchronized private fun startWorker() {
@@ -89,8 +117,8 @@ object PlayerAudioTap {
                     }
                     val input = ByteBuffer.wrap(chunk.bytes, 0, chunk.length).order(ByteOrder.LITTLE_ENDIAN)
                     val channels = max(1, chunk.channels)
-                    val bytesPerSample = if (chunk.encoding == C.ENCODING_PCM_FLOAT) 4 else 2
-                    val frames = chunk.length / (bytesPerSample * channels)
+                    val bps = bytesPerSample(chunk.encoding)
+                    val frames = chunk.length / (bps * channels)
                     if (frames <= 0) continue
                     val ratio = chunk.sampleRate.toDouble() / 16000.0
                     val mono = ShortArray((frames / ratio + 3).toInt().coerceAtLeast(1))
@@ -101,22 +129,19 @@ object PlayerAudioTap {
                         val fraction = (position - frame0).toFloat()
                         var sum = 0f
                         repeat(channels) { channel ->
-                            val offset0 = (frame0 * channels + channel) * bytesPerSample
-                            val offset1 = (frame1 * channels + channel) * bytesPerSample
-                            val a = if (chunk.encoding == C.ENCODING_PCM_FLOAT)
-                                input.getFloat(offset0).coerceIn(-1f, 1f) * 32767f
-                            else input.getShort(offset0).toFloat()
-                            val b = if (chunk.encoding == C.ENCODING_PCM_FLOAT)
-                                input.getFloat(offset1).coerceIn(-1f, 1f) * 32767f
-                            else input.getShort(offset1).toFloat()
+                            val offset0 = (frame0 * channels + channel) * bps
+                            val offset1 = (frame1 * channels + channel) * bps
+                            val a = readSample(input, offset0, chunk.encoding)
+                            val b = readSample(input, offset1, chunk.encoding)
                             sum += a + (b - a) * fraction
                         }
-                        mono[out++] = (sum / channels).toInt().coerceIn(-32768, 32767).toShort()
+                        mono[out++] = (sum / channels * 32767f).toInt().coerceIn(-32768, 32767).toShort()
                         position += ratio
                     }
                     position -= frames
                     if (out > 0) {
                         val samples = if (out == mono.size) mono else mono.copyOf(out)
+                        deliveredSamples.addAndGet(samples.size.toLong())
                         listeners.forEach { callback -> runCatching { callback(samples) } }
                     }
                 } catch (_: Exception) {
@@ -129,11 +154,7 @@ object PlayerAudioTap {
     }
 }
 
-/**
- * Receives a read-only copy of PCM from Media3's TeeAudioProcessor.
- * The tee processor itself forwards the original PCM unchanged to the audio sink.
- * This adapter only sends a separate copy to the asynchronous dubbing observer.
- */
+/** Receives a read-only PCM copy from Media3's TeeAudioProcessor. */
 @UnstableApi
 class PlayerAudioTapAudioBufferSink : TeeAudioProcessor.AudioBufferSink {
     @Volatile private var sampleRateHz: Int = 0
