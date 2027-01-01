@@ -12,7 +12,7 @@ android {
     namespace = "com.safatv.offlinedub"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.safatv.offlinedub"
+        applicationId = "com.safatv.offlinedub.newinstall"
         minSdk = 24
         targetSdk = 35
         versionCode = 113
