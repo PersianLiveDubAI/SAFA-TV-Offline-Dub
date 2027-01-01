@@ -626,7 +626,23 @@ fun OfflineLanguageTools(
             val keyIndex = Math.floorMod(offlineAiVoiceKeyCursor.getAndIncrement(), geminiKeys.size)
             val key = geminiKeys[keyIndex]
             try {
-                val neural = withContext(Dispatchers.IO) { synthesizePersianWithGeminiTts(key, cleanText) }
+                val neural = withContext(Dispatchers.IO) {
+                    try {
+                        // Preserve the higher-fidelity Gemini 3.8 Flash TTS as primary.
+                        synthesizePersianWithGeminiTts(key, cleanText, "gemini-3.8-flash-tts")
+                    } catch (primaryError: Exception) {
+                        val detail = primaryError.localizedMessage.orEmpty()
+                        val mayUseLite = detail.contains("HTTP 404", true) ||
+                            detail.contains("HTTP 429", true) ||
+                            detail.contains("HTTP 503", true) ||
+                            detail.contains("not found", true) ||
+                            detail.contains("not available", true)
+                        if (!mayUseLite) throw primaryError
+                        // Official lower-latency model is a compatibility fallback;
+                        // the higher-fidelity model remains the first choice.
+                        synthesizePersianWithGeminiTts(key, cleanText, "gemini-3.8-flash-lite-tts")
+                    }
+                }
                 if (neural.first.isNotEmpty()) {
                     voiceStatus = "صدای عصبی Gemini برای دوبله آفلاین فعال است."
                     return@withContext neural
@@ -2101,7 +2117,11 @@ private fun hasValidatedInternet(context: Context): Boolean = runCatching {
  * Returns mono PCM16 converted to FloatArray at the model's 24 kHz sample rate.
  * No online/live dubbing classes, state, or preferences are referenced here.
  */
-private suspend fun synthesizePersianWithGeminiTts(apiKey: String, text: String): Pair<FloatArray, Int> {
+private suspend fun synthesizePersianWithGeminiTts(
+    apiKey: String,
+    text: String,
+    model: String = "gemini-3.8-flash-tts"
+): Pair<FloatArray, Int> {
     require(apiKey.isNotBlank() && text.isNotBlank())
     // Keep dialogue verbatim. Delivery instructions belong in systemInstruction;
     // speechMetadata is not a supported GenerateContent part field.
@@ -2126,7 +2146,7 @@ private suspend fun synthesizePersianWithGeminiTts(apiKey: String, text: String)
             )
         )
     val request = Request.Builder()
-        .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent")
+        .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
         .header("x-goog-api-key", apiKey)
         .header("Content-Type", "application/json; charset=utf-8")
         .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
