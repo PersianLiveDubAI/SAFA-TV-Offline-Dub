@@ -349,6 +349,7 @@ fun OfflineLanguageTools(
         var attempt = 0
         var retryNetwork = true
         while (connectedSession == null && attempt < 5 && retryNetwork) {
+            var onlyCredentialOrQuotaFailures = true
             geminiKeyStates.indices.forEach { geminiKeyStates[it] = if (it < geminiKeys.size) "idle" else "empty" }
             for ((keyIndex, candidateKey) in geminiKeys.withIndex()) {
                 geminiKeyStates[keyIndex] = "testing"
@@ -378,17 +379,26 @@ fun OfflineLanguageTools(
                     val detail = e.localizedMessage ?: "خطای نامشخص"
                     keyFailureDetails += "کلید ${keyIndex + 1}: $detail"
                     geminiKeyStates[keyIndex] = "failed"
-                    if (detail.contains("Gemini HTTP 400", true) ||
-                        detail.contains("Gemini HTTP 401", true) ||
+                    // A rejected/limited key must not stop the remaining saved keys.
+                    // Structural request/model errors are shared by every key and should stop immediately.
+                    val keyRejectedOrLimited = detail.contains("Gemini HTTP 401", true) ||
                         detail.contains("Gemini HTTP 403", true) ||
-                        detail.contains("Gemini HTTP 404", true) ||
                         detail.contains("Gemini HTTP 429", true) ||
-                        detail.contains("PERMISSION_DENIED", true)) {
+                        detail.contains("PERMISSION_DENIED", true)
+                    val sharedRequestError = detail.contains("Gemini HTTP 400", true) ||
+                        detail.contains("Gemini HTTP 404", true)
+                    if (sharedRequestError) {
                         retryNetwork = false
+                        onlyCredentialOrQuotaFailures = false
+                    } else if (!keyRejectedOrLimited) {
+                        onlyCredentialOrQuotaFailures = false
                     }
                 }
                 if (connectedSession != null) break
             }
+            // If every saved key was rejected or rate-limited, do not cycle through
+            // the same ten keys five times. Leave the switch enabled for a later manual retry.
+            if (connectedSession == null && onlyCredentialOrQuotaFailures) retryNetwork = false
             if (connectedSession == null && retryNetwork && attempt < 4) {
                 attempt++
                 val waitMs = when (attempt) { 1 -> 1_000L; 2 -> 2_000L; 3 -> 4_000L; else -> 8_000L }
@@ -2348,7 +2358,7 @@ private fun loadGeminiApiKeys(context: Context): List<String> {
         cipher.init(Cipher.DECRYPT_MODE, getGeminiEncryptionKey(), GCMParameterSpec(128, Base64.decode(ivText, Base64.NO_WRAP)))
         val payload = String(cipher.doFinal(Base64.decode(encrypted, Base64.NO_WRAP)), Charsets.UTF_8)
         val array = org.json.JSONArray(payload)
-        return (0 until array.length()).map { array.getString(it) }.filter { it.isNotBlank() }.take(10)
+        return (0 until array.length()).map { array.getString(it).trim() }.filter { it.isNotBlank() }.distinct().take(10)
     }
     val legacy = loadGeminiApiKey(context)
     return if (legacy.isBlank()) emptyList() else listOf(legacy)
