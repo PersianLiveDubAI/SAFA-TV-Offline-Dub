@@ -79,6 +79,20 @@ jobs:
           echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
           echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
           KEYSTORE="$RUNNER_TEMP/safa-release.jks"
+
+          # Validate the persistent signing credentials before Gradle packages the APK.
+          if ! keytool -list -keystore "$KEYSTORE" -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null 2>&1; then
+            echo "::error::ANDROID_KEYSTORE_PASSWORD does not unlock the configured keystore."
+            exit 1
+          fi
+          if ! keytool -certreq -alias "$ANDROID_KEY_ALIAS" -keystore "$KEYSTORE" \
+              -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" \
+              -file "$RUNNER_TEMP/safa-key-check.csr" >/dev/null 2>&1; then
+            echo "::error::ANDROID_KEY_ALIAS or ANDROID_KEY_PASSWORD does not match the private key in the keystore."
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/safa-key-check.csr"
+          echo "Persistent signing credentials validated."
           # SHA-256 of the public certificate belonging to the generated permanent key.
           CERT_SHA="38ce60368b0e944fada6db34f72705027a9cbf45677f931caa197a45f833e5df"
 
