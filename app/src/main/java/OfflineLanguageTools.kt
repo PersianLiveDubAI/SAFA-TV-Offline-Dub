@@ -220,7 +220,7 @@ fun OfflineLanguageTools(
     var useGemini by remember { mutableStateOf(false) }
     // Independent text-translation assist for the offline dubbing pipeline.
     // It never enables or changes the Gemini Live/online dubbing switch.
-    var aiTranslationAssist by remember { mutableStateOf(true) }
+    var aiTranslationAssist by remember { mutableStateOf(false) }
     // Cloud neural TTS is an independent OFFLINE-dubbing assist; it never touches Gemini Live.
     var aiVoiceAssist by remember { mutableStateOf(false) }
     // Separate round-robin key cursor for offline text translation; never touches Gemini Live state.
@@ -288,7 +288,16 @@ fun OfflineLanguageTools(
 
     LaunchedEffect(Unit) {
         val prefs = context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE)
-        aiTranslationAssist = prefs.getBoolean("offline_ai_translation_assist", true)
+        // One-time migration: the previous default enabled cloud Gemini for every
+        // offline phrase, which could add long network waits before ML Kit fallback.
+        // Make local translation the default after upgrade; users can still opt in below.
+        if (!prefs.getBoolean("offline_ai_translation_assist_local_default_v2", false)) {
+            prefs.edit()
+                .putBoolean("offline_ai_translation_assist", false)
+                .putBoolean("offline_ai_translation_assist_local_default_v2", true)
+                .apply()
+        }
+        aiTranslationAssist = prefs.getBoolean("offline_ai_translation_assist", false)
         aiVoiceAssist = prefs.getBoolean("offline_ai_voice_assist", false)
         speechSpeed = prefs.getFloat("offline_speech_speed", 0.90f).coerceIn(0.80f, 1.15f)
         speechPauseMs = prefs.getInt("offline_speech_pause_ms", 300).coerceIn(0, 700)
@@ -443,7 +452,7 @@ fun OfflineLanguageTools(
             geminiKeys = loadGeminiApiKeys(context).take(10)
             geminiKey = geminiKeys.firstOrNull().orEmpty()
             aiTranslationAssist = context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE)
-                .getBoolean("offline_ai_translation_assist", true)
+                .getBoolean("offline_ai_translation_assist", false)
             geminiKeyInputs.indices.forEach { index -> geminiKeyInputs[index] = "" }
             useGemini = geminiKeys.isNotEmpty() &&
                 context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE).getBoolean("enabled", false)
