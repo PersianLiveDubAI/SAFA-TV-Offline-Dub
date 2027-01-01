@@ -381,16 +381,21 @@ fun OfflineLanguageTools(
                     geminiKeyStates[keyIndex] = "failed"
                     // A rejected/limited key must not stop the remaining saved keys.
                     // Structural request/model errors are shared by every key and should stop immediately.
-                    val keyRejectedOrLimited = detail.contains("Gemini HTTP 401", true) ||
+                    // Only 401 means this particular key is invalid and justifies
+                    // trying another saved key. A 403 is usually project/API access
+                    // policy; 429 is quota/rate limiting. Cycling ten keys for either
+                    // shared condition only flashes the indicators and cannot repair it.
+                    val invalidKey = detail.contains("Gemini HTTP 401", true) ||
+                        detail.contains("API_KEY_INVALID", true)
+                    val sharedOrTemporaryFailure =
+                        detail.contains("Gemini HTTP 400", true) ||
                         detail.contains("Gemini HTTP 403", true) ||
+                        detail.contains("Gemini HTTP 404", true) ||
                         detail.contains("Gemini HTTP 429", true) ||
-                        detail.contains("PERMISSION_DENIED", true)
-                    val sharedRequestError = detail.contains("Gemini HTTP 400", true) ||
-                        detail.contains("Gemini HTTP 404", true)
-                    if (sharedRequestError) {
+                        detail.contains("PERMISSION_DENIED", true) ||
+                        detail.contains("RESOURCE_EXHAUSTED", true)
+                    if (sharedOrTemporaryFailure || !invalidKey) {
                         retryNetwork = false
-                        onlyCredentialOrQuotaFailures = false
-                    } else if (!keyRejectedOrLimited) {
                         onlyCredentialOrQuotaFailures = false
                     }
                 }
