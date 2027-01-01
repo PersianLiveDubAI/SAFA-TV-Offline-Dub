@@ -77,7 +77,8 @@ class GeminiLiveDubbing(
     companion object {
         // Current Gemini Developer API Live model for the legacy BidiGenerateContent WebSocket.
         // Keep this aligned with Google's supported Gemini Developer API model list.
-        private const val LIVE_MODEL = "models/gemini-4-live-translate"
+        private const val DIRECT_LIVE_MODEL = "models/gemini-4-live"
+        private const val RELAY_LIVE_MODEL = "models/gemini-4-live-translate"
         private const val INPUT_RATE = 16_000
         private const val OUTPUT_RATE = 24_000
         private const val INPUT_CHUNK_SAMPLES = INPUT_RATE / 10 // 100 ms
@@ -121,7 +122,7 @@ class GeminiLiveDubbing(
         check(!closed.get()) { "نشست دوبله بسته شده است." }
         // Preserve the previously working AI Studio API-key connection.
         // Use the Cloudflare relay only when the user has explicitly configured it.
-        connectWith(LIVE_MODEL)
+        connectWith(if (proxyUrl.isNotBlank()) RELAY_LIVE_MODEL else DIRECT_LIVE_MODEL)
     }
 
     private suspend fun connectWith(model: String) = withContext(Dispatchers.IO) {
@@ -176,9 +177,7 @@ class GeminiLiveDubbing(
                 // that cannot be fixed by cycling through different API keys.
                 val generationConfig = JSONObject()
                     .put("responseModalities", JSONArray().put("AUDIO"))
-                    .put("translationConfig", JSONObject()
-                        .put("targetLanguageCode", "fa")
-                        .put("echoTargetLanguage", false))
+                    .also { config -> if (model == RELAY_LIVE_MODEL) config.put("translationConfig", JSONObject().put("targetLanguageCode", "fa").put("echoTargetLanguage", false)) else config.put("speechConfig", JSONObject().put("languageCode", "fa-IR")) }
                 val setupConfig = JSONObject()
                     .put("model", model)
                     .put("generationConfig", generationConfig)
