@@ -47,16 +47,39 @@ jobs:
 
           yes | sdkmanager --licenses >/dev/null || true
 
+      - name: Prepare persistent Android signing key
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          test -n "$ANDROID_KEYSTORE_BASE64"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/safa-release.jks"
+          test -s "$RUNNER_TEMP/safa-release.jks"
+          chmod 600 "$RUNNER_TEMP/safa-release.jks"
+
       - name: Build debug APK
         shell: bash
         env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           GEMINI_PROXY_URL: ${{ vars.GEMINI_PROXY_URL || '' }}
           GEMINI_PROXY_TOKEN: ${{ secrets.SAFA_PROXY_TOKEN || '' }}
         run: |
           set -euo pipefail
 
+          test -n "$ANDROID_KEYSTORE_PASSWORD"
+          test -n "$ANDROID_KEY_ALIAS"
+          test -n "$ANDROID_KEY_PASSWORD"
+          KEYSTORE="$RUNNER_TEMP/safa-release.jks"
+          CERT_SHA="$(keytool -list -v -keystore "$KEYSTORE" -alias "$ANDROID_KEY_ALIAS" -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" | sed -n 's/.*SHA256: //p' | head -n 1 | tr -d ':')"
+          [[ "$CERT_SHA" =~ ^[A-Fa-f0-9]{64}$ ]]
+
           args=(
             --no-daemon
+            "-PSAFA_KEYSTORE_FILE=$KEYSTORE"
+            "-PSAFA_SIGNING_CERT_SHA256=$CERT_SHA"
             --stacktrace
             --warning-mode all
             clean
@@ -90,7 +113,8 @@ jobs:
 
           sha256sum artifact/app-debug.apk | tee artifact/apk-sha256.txt
 
-          echo "APK validation successful."
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs artifact/app-debug.apk
+          echo "APK validation and persistent signing successful."
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
