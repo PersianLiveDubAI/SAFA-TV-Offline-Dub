@@ -79,7 +79,7 @@ class GeminiLiveDubbing(
         // Keep this aligned with Google's supported Gemini Developer API model list.
         private const val LIVE_MODEL = "models/gemini-4-live-translate"
         // Compatibility candidate; availability depends on the user's Google project.
-        private const val FALLBACK_LIVE_MODEL = "models/gemini-live-2.5-flash-preview"
+        private const val FALLBACK_LIVE_MODEL = "models/gemini-3.5-live-translate-preview"
         private const val INPUT_RATE = 16_000
         private const val OUTPUT_RATE = 24_000
         private const val INPUT_CHUNK_SAMPLES = INPUT_RATE / 10 // 100 ms
