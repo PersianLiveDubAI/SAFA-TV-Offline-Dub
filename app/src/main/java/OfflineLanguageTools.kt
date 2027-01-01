@@ -808,8 +808,11 @@ fun OfflineLanguageTools(
         val diarizationMemory = android.app.ActivityManager.MemoryInfo().also { info ->
             (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(info)
         }
-        val diarizationActive = alternateTts != null && speakerDiarizer.isInstalled() &&
-            diarizationMemory.totalMem >= 5_500L * 1024L * 1024L &&
+        // Speaker diarization is independent from the optional second TTS voice.
+        // Requiring alternateTts here disabled speaker recognition on phones that
+        // had only one voice installed, even when the diarization model was ready.
+        // Keep a free-memory guard to avoid loading the native model under pressure.
+        val diarizationActive = speakerDiarizer.isInstalled() &&
             diarizationMemory.availMem >= 1_200L * 1024L * 1024L &&
             runCatching { speakerDiarizer.open(); true }.getOrElse {
                 speakerModelStatus = "مدل تشخیص گوینده بارگذاری نشد؛ صدای انتخاب‌شده استفاده می‌شود."
@@ -884,7 +887,8 @@ fun OfflineLanguageTools(
                     var phraseVoiceClass = SpeakerDiarizationEngine.VoiceClass.UNKNOWN
                     if (diarizationActive) {
                         runCatching {
-                            val turns = speakerDiarizer.process(audio)
+                            val diarizationWindow = if (audio.size > SAMPLE_RATE * 8) audio.copyOf(SAMPLE_RATE * 8) else audio
+                            val turns = speakerDiarizer.process(diarizationWindow)
                             val dominant = turns.maxByOrNull { it.endSeconds - it.startSeconds }
                             phraseVoiceClass = dominant?.voiceClass ?: SpeakerDiarizationEngine.VoiceClass.UNKNOWN
                             if (dominant != null) {
@@ -1036,7 +1040,7 @@ fun OfflineLanguageTools(
         // A slightly longer endpoint avoids cutting final syllables and clauses.
         // Keep windows bounded so Whisper Base remains practical on mid-range phones.
         val endSilenceSamples = (SAMPLE_RATE * 0.42f).toInt()
-        val maxPhraseSamples = (SAMPLE_RATE * 10.5f).toInt()
+        val maxPhraseSamples = (SAMPLE_RATE * 7.5f).toInt()
 
         try {
             while (true) {
@@ -1472,9 +1476,11 @@ fun OfflineLanguageTools(
                             try {
                                 // Separate gateway access, text translation and TTS so a 403
                                 // identifies the failing service instead of looking like one generic error.
-                                failedStage = "بررسی دسترسی کلید به Gemini API"
-                                withContext(Dispatchers.IO) { checkGeminiApiAccess(candidate) }
-                                failedStage = "ترجمه متنی Gemini"
+                                // Test the actual GenerateContent permission used by dubbing.
+                                // Listing /v1beta/models is blocked for some otherwise-valid API keys
+                                // and proxies, and caused the screenshot's misleading 403.
+                                failedStage = "آزمایش درخواست واقعی ترجمه Gemini"
+                                
                                 val translatedProbe = withContext(Dispatchers.IO) {
                                     translateWithGeminiText(candidate, probeSource, "انگلیسی")
                                 }
@@ -2067,23 +2073,6 @@ private fun hasValidatedInternet(context: Context): Boolean = runCatching {
  * Returns mono PCM16 converted to FloatArray at the model's 24 kHz sample rate.
  * No online/live dubbing classes, state, or preferences are referenced here.
  */
-private suspend fun checkGeminiApiAccess(apiKey: String) = withContext(Dispatchers.IO) {
-    require(apiKey.isNotBlank()) { "کلید Gemini خالی است." }
-    val request = Request.Builder()
-        .url("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100")
-        .header("x-goog-api-key", apiKey)
-        .get()
-        .build()
-    offlineTtsHttpClient.newCall(request).execute().use { response ->
-        if (!response.isSuccessful) {
-            val errorBody = response.body?.string().orEmpty()
-            throw java.io.IOException(summarizeGeminiHttpError(response.code, errorBody))
-        }
-        val payload = response.body?.string().orEmpty()
-        check(payload.contains("models")) { "پاسخ فهرست مدل‌های Gemini معتبر نیست." }
-    }
-}
-
 private suspend fun synthesizePersianWithGeminiTts(apiKey: String, text: String): Pair<FloatArray, Int> {
     require(apiKey.isNotBlank() && text.isNotBlank())
     // Keep dialogue verbatim. Delivery instructions belong in systemInstruction;
@@ -2237,7 +2226,7 @@ $sourceText""".trimIndent()
             .put("thinkingConfig", org.json.JSONObject().put("thinkingLevel", "LOW"))
             .put("maxOutputTokens", 512))
     val request = Request.Builder()
-        .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent")
+        .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
         .header("x-goog-api-key", apiKey)
         .header("Content-Type", "application/json; charset=utf-8")
         .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))

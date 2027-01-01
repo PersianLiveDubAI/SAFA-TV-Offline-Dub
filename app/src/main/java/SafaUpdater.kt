@@ -52,9 +52,16 @@ private fun checkReleaseAt(ctx: Context, endpoint: String): Release? {
     c.connectTimeout = 15000; c.readTimeout = 15000
     try {
         require(c.responseCode == 200) { "خطای سرور: ${c.responseCode}" }
-        val j = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
-        val apk = URL(j.getString("apkUrl"))
-        val hash = j.getString("sha256").lowercase()
+        val manifestText = c.inputStream.bufferedReader().use { it.readText() }.trim()
+        require(manifestText.isNotEmpty()) { "فایل latest.json روی سرور آپدیت خالی است؛ مدیر انتشار باید مانیفست نسخه را منتشر کند." }
+        val j = try { JSONObject(manifestText) } catch (e: Exception) {
+            throw IllegalStateException("فایل اطلاعات آپدیت JSON معتبر نیست: ${e.localizedMessage ?: "ساختار نامعتبر"}", e)
+        }
+        val apkUrl = j.optString("apkUrl").trim()
+        require(apkUrl.isNotBlank()) { "نشانی APK در latest.json تنظیم نشده است." }
+        val apk = URL(apkUrl)
+        val hash = j.optString("sha256").lowercase().trim()
+        require(j.has("versionCode") && j.has("versionName")) { "شماره نسخه در مانیفست آپدیت موجود نیست." }
         require(apk.protocol == "https" && hash.matches(Regex("[0-9a-f]{64}")))
         val current = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
         @Suppress("DEPRECATION")
