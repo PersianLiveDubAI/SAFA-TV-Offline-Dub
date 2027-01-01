@@ -98,12 +98,13 @@ class GeminiLiveDubbing(
     @Volatile private var outputVolume = initialOutputVolume.coerceIn(0f, 1f)
     @Volatile private var socket: WebSocket? = null
     @Volatile private var activeTrack: AudioTrack? = null
-    // Bounded queues favor current live speech over delayed audio from an earlier scene.
-    private val inputQueue = ArrayBlockingQueue<ShortArray>(8)
-    // A full translated sentence is several chunks of PCM (24 kHz, ~200ms each).
-    // Keep a short bounded jitter buffer. Old translated chunks are discarded
-    // rather than allowing several seconds of stale dubbing to accumulate.
-    private val outputQueue = ArrayBlockingQueue<ByteArray>(8)
+    // Give the network sender a little over three seconds of input headroom.
+    // The old 8-block queue could discard speech during brief scheduler/network stalls.
+    private val inputQueue = ArrayBlockingQueue<ShortArray>(32)
+    // Gemini may deliver several small PCM chunks in a burst. A larger bounded
+    // jitter buffer prevents routine bursts from deleting the beginning of a sentence.
+    // At 24 kHz mono PCM, 32 typical 200 ms chunks represent about 6.4 seconds.
+    private val outputQueue = ArrayBlockingQueue<ByteArray>(32)
 
     private val inputWorker = Thread({ sendInputLoop() }, "Safa-LiveTranslate-Input").apply {
         isDaemon = true
@@ -177,8 +178,13 @@ class GeminiLiveDubbing(
                 // Dedicated Live Translate is a continuous interpreter, not a turn-based chat model.
                 // Keep instructions short and aligned with the explicit fa target language.
                 val instructionText =
-                    "Translate incoming speech into natural, clear contemporary Iranian Persian. " +
-                    "Preserve names, numbers, negation, meaning and speaker intent. Do not summarize."
+                    "You are a real-time professional English and multilingual-to-Persian interpreter. " +
+                    "Translate every audible spoken phrase into clear, natural contemporary Iranian Persian. " +
+                    "Speak only the Persian translation; never repeat the source language, add commentary, " +
+                    "explain, summarize, or invent words. Preserve the complete meaning, names, numbers, " +
+                    "dates, negation, tone, and speaker intent. Use the surrounding conversation to resolve " +
+                    "pronouns and context. Keep the translation fluent and grammatically complete. " +
+                    "If a short phrase is unclear, translate only what is confidently heard instead of guessing."
                 val systemInstruction = JSONObject()
                     .put("parts", JSONArray().put(JSONObject().put("text", instructionText)))
                 // Match the documented Live WebSocket setup shape.
@@ -449,9 +455,9 @@ class GeminiLiveDubbing(
                 .setSampleRate(OUTPUT_RATE)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                 .build())
-            // A half-second PCM16 buffer absorbs short scheduling/network jitter.
-            // PCM16 mono uses two bytes per sample; OUTPUT_RATE bytes = 0.5 s.
-            .setBufferSizeInBytes(maxOf(minBuffer, OUTPUT_RATE))
+            // A one-second PCM16 buffer absorbs short scheduling jitter between chunks.
+            // PCM16 mono uses two bytes per sample; OUTPUT_RATE * 2 bytes = 1 second.
+            .setBufferSizeInBytes(maxOf(minBuffer, OUTPUT_RATE * 2))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         check(track.state == AudioTrack.STATE_INITIALIZED) { "ساخت خروجی صدای دوبله ناموفق بود." }
