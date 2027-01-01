@@ -1,4 +1,3 @@
-
 name: SAFA TV Android Build APK
 
 on:
@@ -32,19 +31,12 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: ''
 
       - name: Install Android SDK packages
         shell: bash
         run: |
           set -euo pipefail
-
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-
+          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
           yes | sdkmanager --licenses >/dev/null || true
 
       - name: Prepare persistent Android signing key
@@ -53,12 +45,12 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
-          test -n "$ANDROID_KEYSTORE_BASE64"
+          test -n "$ANDROID_KEYSTORE_BASE64" || { echo "::error::Missing ANDROID_KEYSTORE_BASE64 secret."; exit 1; }
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/safa-release.jks"
           test -s "$RUNNER_TEMP/safa-release.jks"
           chmod 600 "$RUNNER_TEMP/safa-release.jks"
 
-      - name: Build debug APK
+      - name: Build signed debug APK
         shell: bash
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -68,69 +60,43 @@ jobs:
           GEMINI_PROXY_TOKEN: ${{ secrets.SAFA_PROXY_TOKEN || '' }}
         run: |
           set -euo pipefail
+          test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo "::error::Missing ANDROID_KEYSTORE_PASSWORD secret."; exit 1; }
+          test -n "$ANDROID_KEY_ALIAS" || { echo "::error::Missing ANDROID_KEY_ALIAS secret."; exit 1; }
+          test -n "$ANDROID_KEY_PASSWORD" || { echo "::error::Missing ANDROID_KEY_PASSWORD secret."; exit 1; }
 
-          test -n "$ANDROID_KEYSTORE_PASSWORD"
-          test -n "$ANDROID_KEY_ALIAS"
-          test -n "$ANDROID_KEY_PASSWORD"
+          KEYSTORE="$RUNNER_TEMP/safa-release.jks"
+          keytool -list -keystore "$KEYSTORE" -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null
+          keytool -certreq -alias "$ANDROID_KEY_ALIAS" -keystore "$KEYSTORE" \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" \
+            -file "$RUNNER_TEMP/safa-key-check.csr" >/dev/null
+          rm -f "$RUNNER_TEMP/safa-key-check.csr"
+
+          CERT_SHA="$(keytool -exportcert -alias "$ANDROID_KEY_ALIAS" -keystore "$KEYSTORE" \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" | sha256sum | awk '{print toupper($1)}')"
+          echo "Signing certificate SHA-256: $CERT_SHA"
+
           VERSION_CODE="$(awk '/versionCode =/ {gsub(/[^0-9]/, ""); print; exit}' app/build.gradle.kts)"
           VERSION_NAME="$(awk -F'"' '/versionName =/ {print $2; exit}' app/build.gradle.kts)"
           [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]
           [[ -n "$VERSION_NAME" ]]
           echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
           echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
-          KEYSTORE="$RUNNER_TEMP/safa-release.jks"
 
-          # Validate the persistent signing credentials before Gradle packages the APK.
-          if ! keytool -list -keystore "$KEYSTORE" -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null 2>&1; then
-            echo "::error::ANDROID_KEYSTORE_PASSWORD does not unlock the configured keystore."
-            exit 1
-          fi
-          if ! keytool -certreq -alias "$ANDROID_KEY_ALIAS" -keystore "$KEYSTORE" \
-              -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" \
-              -file "$RUNNER_TEMP/safa-key-check.csr" >/dev/null 2>&1; then
-            echo "::error::ANDROID_KEY_ALIAS or ANDROID_KEY_PASSWORD does not match the private key in the keystore."
-            exit 1
-          fi
-          rm -f "$RUNNER_TEMP/safa-key-check.csr"
-          echo "Persistent signing credentials validated."
-          # SHA-256 of the public certificate belonging to the generated permanent key.
-          CERT_SHA="38ce60368b0e944fada6db34f72705027a9cbf45677f931caa197a45f833e5df"
-
-          args=(
-            --no-daemon
-            "-PSAFA_KEYSTORE_FILE=$KEYSTORE"
-            "-PSAFA_SIGNING_CERT_SHA256=$CERT_SHA"
-            --stacktrace
-            --warning-mode all
-            clean
-            :app:assembleDebug
-          )
-
-          if [[ -n "$GEMINI_PROXY_URL" ]]; then
-            args+=("-PGEMINI_PROXY_URL=$GEMINI_PROXY_URL")
-          fi
-
-          if [[ -n "$GEMINI_PROXY_TOKEN" ]]; then
-            args+=("-PGEMINI_PROXY_TOKEN=$GEMINI_PROXY_TOKEN")
-          fi
-
+          args=(--no-daemon "-PSAFA_KEYSTORE_FILE=$KEYSTORE" "-PSAFA_SIGNING_CERT_SHA256=$CERT_SHA"
+            --stacktrace --warning-mode all clean :app:assembleDebug)
+          [[ -z "$GEMINI_PROXY_URL" ]] || args+=("-PGEMINI_PROXY_URL=$GEMINI_PROXY_URL")
+          [[ -z "$GEMINI_PROXY_TOKEN" ]] || args+=("-PGEMINI_PROXY_TOKEN=$GEMINI_PROXY_TOKEN")
           gradle "${args[@]}"
 
       - name: Verify APK and checksum
         shell: bash
         run: |
           set -euo pipefail
-
           APK="app/build/outputs/apk/debug/app-debug.apk"
-
           test -s "$APK"
-
           python3 -c 'import sys,zipfile; p=sys.argv[1]; z=zipfile.ZipFile(p); n=set(z.namelist()); m={"AndroidManifest.xml","classes.dex"}-n; b=z.testzip(); z.close(); raise SystemExit(("APK missing: "+", ".join(sorted(m))) if m else ("Corrupt APK entry: "+str(b) if b else 0))' "$APK"
-
           mkdir -p artifact
-
           cp "$APK" artifact/app-debug.apk
-
           sha256sum artifact/app-debug.apk | tee artifact/apk-sha256.txt
           APK_SHA256="$(awk '{print $1}' artifact/apk-sha256.txt)"
           cat > artifact/latest.json <<EOF
@@ -139,13 +105,11 @@ jobs:
             "versionName": "$VERSION_NAME",
             "apkUrl": "https://github.com/PersianLiveDubAI/SAFA-TV-Offline-Dub/releases/download/v$VERSION_NAME/app-debug.apk",
             "sha256": "$APK_SHA256",
-            "notes": "نسخه جدید SAFA TV؛ اصلاح پایداری دوبله آفلاین و امضای دائمی برای به‌روزرسانی‌های بعدی."
+            "notes": "نسخه جدید SAFA TV"
           }
           EOF
           python3 -m json.tool artifact/latest.json >/dev/null
-
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs artifact/app-debug.apk
-          echo "APK validation and persistent signing successful."
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
