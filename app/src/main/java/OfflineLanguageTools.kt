@@ -884,7 +884,8 @@ fun OfflineLanguageTools(
                     var phraseVoiceClass = SpeakerDiarizationEngine.VoiceClass.UNKNOWN
                     if (diarizationActive) {
                         runCatching {
-                            val turns = speakerDiarizer.process(audio)
+                            val diarizationWindow = if (audio.size > SAMPLE_RATE * 8) audio.copyOf(SAMPLE_RATE * 8) else audio
+                            val turns = speakerDiarizer.process(diarizationWindow)
                             val dominant = turns.maxByOrNull { it.endSeconds - it.startSeconds }
                             phraseVoiceClass = dominant?.voiceClass ?: SpeakerDiarizationEngine.VoiceClass.UNKNOWN
                             if (dominant != null) {
@@ -1036,7 +1037,7 @@ fun OfflineLanguageTools(
         // A slightly longer endpoint avoids cutting final syllables and clauses.
         // Keep windows bounded so Whisper Base remains practical on mid-range phones.
         val endSilenceSamples = (SAMPLE_RATE * 0.42f).toInt()
-        val maxPhraseSamples = (SAMPLE_RATE * 10.5f).toInt()
+        val maxPhraseSamples = (SAMPLE_RATE * 7.5f).toInt()
 
         try {
             while (true) {
@@ -2237,7 +2238,7 @@ $sourceText""".trimIndent()
             .put("thinkingConfig", org.json.JSONObject().put("thinkingLevel", "LOW"))
             .put("maxOutputTokens", 512))
     val request = Request.Builder()
-        .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent")
+        .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
         .header("x-goog-api-key", apiKey)
         .header("Content-Type", "application/json; charset=utf-8")
         .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
