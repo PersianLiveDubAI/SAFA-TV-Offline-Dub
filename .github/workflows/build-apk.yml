@@ -1,16 +1,17 @@
+
 name: SAFA TV Android Build APK
 
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
+    branches: [main, master, "fix/**"]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
-    name: Build and Verify Signed APK
+    name: Build and Verify APK
     runs-on: ubuntu-24.04
     timeout-minutes: 50
 
@@ -29,65 +30,130 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # Do not use setup-android here.
+      # It may request the obsolete SDK package named "tools".
+      - name: Locate Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+
+          test -d "$SDK_ROOT"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" \
+            -type f -name sdkmanager | sort -V | tail -n 1)"
+
+          if [[ -z "$SDKMANAGER" ]]; then
+            echo "::error::Android SDK command-line tools not found."
+            exit 1
+          fi
+
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+          echo "Android SDK found: $SDK_ROOT"
+          "$SDKMANAGER" --version
 
       - name: Install Android SDK packages
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager --install \
+
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
+            --install \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
-          yes | sdkmanager --licenses >/dev/null || true
 
-      - name: Decode and verify signing keystore
+          yes | "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" \
+            --licenses >/dev/null || true
+
+      - name: Prepare persistent Android signing key
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           set -euo pipefail
 
           test -n "$ANDROID_KEYSTORE_BASE64"
-          test -n "$ANDROID_KEYSTORE_PASSWORD"
-          test -n "$ANDROID_KEY_ALIAS"
-
-          KEYSTORE_PATH="$RUNNER_TEMP/safa-release.p12"
 
           printf '%s' "$ANDROID_KEYSTORE_BASE64" \
-            | tr -d '[:space:]' \
-            | base64 --decode > "$KEYSTORE_PATH"
+            | base64 --decode > "$RUNNER_TEMP/safa-release.jks"
 
-          test -s "$KEYSTORE_PATH"
+          test -s "$RUNNER_TEMP/safa-release.jks"
+          chmod 600 "$RUNNER_TEMP/safa-release.jks"
 
-          keytool -list \
-            -keystore "$KEYSTORE_PATH" \
-            -storetype PKCS12 \
-            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
-            -alias "$ANDROID_KEY_ALIAS" >/dev/null
-
-          echo "SAFA_KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-          echo "Keystore validation successful."
-
-      - name: Build signed debug APK
+      - name: Build debug APK
         shell: bash
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           GEMINI_PROXY_URL: ${{ vars.GEMINI_PROXY_URL || '' }}
           GEMINI_PROXY_TOKEN: ${{ secrets.SAFA_PROXY_TOKEN || '' }}
+
         run: |
           set -euo pipefail
 
+          test -n "$ANDROID_KEYSTORE_PASSWORD"
+          test -n "$ANDROID_KEY_ALIAS"
+          test -n "$ANDROID_KEY_PASSWORD"
+
+          VERSION_CODE="$(awk '/versionCode =/ {
+            gsub(/[^0-9]/, "")
+            print
+            exit
+          }' app/build.gradle.kts)"
+
+          VERSION_NAME="$(awk -F'"' '/versionName =/ {
+            print $2
+            exit
+          }' app/build.gradle.kts)"
+
+          [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]
+          [[ -n "$VERSION_NAME" ]]
+
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+
+          KEYSTORE="$RUNNER_TEMP/safa-release.jks"
+
+          # Validate persistent signing credentials.
+          if ! keytool -list \
+            -keystore "$KEYSTORE" \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+            >/dev/null 2>&1; then
+
+            echo "::error::Keystore password is incorrect."
+            exit 1
+          fi
+
+          if ! keytool -certreq \
+            -alias "$ANDROID_KEY_ALIAS" \
+            -keystore "$KEYSTORE" \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+            -keypass "$ANDROID_KEY_PASSWORD" \
+            -file "$RUNNER_TEMP/safa-key-check.csr" \
+            >/dev/null 2>&1; then
+
+            echo "::error::Signing alias or key password is incorrect."
+            exit 1
+          fi
+
+          rm -f "$RUNNER_TEMP/safa-key-check.csr"
+
+          echo "Persistent signing credentials validated."
+
+          CERT_SHA="38ce60368b0e944fada6db34f72705027a9cbf45677f931caa197a45f833e5df"
+
           args=(
             --no-daemon
+            "-PSAFA_KEYSTORE_FILE=$KEYSTORE"
+            "-PSAFA_SIGNING_CERT_SHA256=$CERT_SHA"
             --stacktrace
             --warning-mode all
-            "-PSAFA_KEYSTORE_FILE=$SAFA_KEYSTORE_FILE"
             clean
             :app:assembleDebug
           )
@@ -102,7 +168,7 @@ jobs:
 
           gradle "${args[@]}"
 
-      - name: Verify APK signature and checksum
+      - name: Verify APK and checksum
         shell: bash
         run: |
           set -euo pipefail
@@ -111,22 +177,105 @@ jobs:
 
           test -s "$APK"
 
-          apksigner verify --verbose "$APK"
+          python3 -c '
+          import sys, zipfile
+          p = sys.argv[1]
+          z = zipfile.ZipFile(p)
+          n = set(z.namelist())
+          m = {"AndroidManifest.xml", "classes.dex"} - n
+          b = z.testzip()
+          z.close()
+          raise SystemExit(
+              ("APK missing: " + ", ".join(sorted(m)))
+              if m else
+              ("Corrupt APK entry: " + str(b) if b else 0)
+          )
+          ' "$APK"
 
           mkdir -p artifact
-          cp "$APK" artifact/SAFA-TV.apk
 
-          sha256sum artifact/SAFA-TV.apk \
+          cp "$APK" artifact/app-debug.apk
+
+          sha256sum artifact/app-debug.apk \
             | tee artifact/apk-sha256.txt
 
-          echo "Signed APK validation successful."
+          APK_SHA256="$(awk '{print $1}' artifact/apk-sha256.txt)"
+
+          cat > artifact/latest.json <<EOF
+          {
+            "versionCode": $VERSION_CODE,
+            "versionName": "$VERSION_NAME",
+            "apkUrl": "https://github.com/PersianLiveDubAI/SAFA-TV-Offline-Dub/releases/download/v$VERSION_NAME/app-debug.apk",
+            "sha256": "$APK_SHA256",
+            "notes": "نسخه جدید SAFA TV؛ اصلاح پایداری دوبله آفلاین و امضای دائمی برای به‌روزرسانی‌های بعدی."
+          }
+          EOF
+
+          python3 -m json.tool artifact/latest.json >/dev/null
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" \
+            verify --verbose --print-certs artifact/app-debug.apk
+
+          echo "APK validation and persistent signing successful."
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: SAFA-TV-Signed-APK
+          name: SAFA-TV-debug-apk
           path: |
-            artifact/SAFA-TV.apk
+            artifact/app-debug.apk
             artifact/apk-sha256.txt
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish versioned GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION_NAME }}
+          name: SAFA TV ${{ env.VERSION_NAME }}
+          body: |
+            SAFA TV Android APK ${{ env.VERSION_NAME }}
+            Version code: ${{ env.VERSION_CODE }}
+            APK SHA-256 is included in apk-sha256.txt.
+          files: |
+            artifact/app-debug.apk
+            artifact/apk-sha256.txt
+          make_latest: true
+          fail_on_unmatched_files: true
+
+      - name: Publish update manifest to main branch
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const path = 'update-server/latest.json';
+            const content = fs.readFileSync('artifact/latest.json', 'utf8');
+
+            let sha;
+
+            try {
+              const current = await github.rest.repos.getContent({
+                owner,
+                repo,
+                path,
+                ref: 'main'
+              });
+
+              if (!Array.isArray(current.data)) {
+                sha = current.data.sha;
+              }
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+
+            await github.rest.repos.createOrUpdateFileContents({
+              owner,
+              repo,
+              path,
+              message: 'Publish SAFA TV update manifest',
+              content: Buffer.from(content).toString('base64'),
+              branch: 'main',
+              ...(sha ? { sha } : {})
+            });
