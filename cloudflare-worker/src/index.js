@@ -2,10 +2,48 @@
  * SAFA TV - Gemini Live WebSocket Relay (safe diagnostics)
  * Secrets and credential values are NEVER logged or returned.
  */
-const VERSION = "5.8.17-api-key-live-fix";
-const GEMINI_LIVE_URL =
-  "https://generativelanguage.googleapis.com/ws/" +
-  "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+const VERSION = "5.9.0-gemini4-vertex-oauth";
+const GEMINI_LIVE_URL = "https://aiplatform.googleapis.com/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent";
+const TOKEN_URL = "https://oauth2.googleapis.com/token";
+let cachedAccessToken = "";
+let cachedTokenExpiry = 0;
+
+function base64Url(bytes) {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/=/g, "").replace(/\\+/g, "-").replace(/\\//g, "_");
+}
+function utf8Base64Url(value) { return base64Url(new TextEncoder().encode(value)); }
+function pemToBytes(pem) {
+  const body = pem.replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\\s/g, "");
+  const binary = atob(body);
+  return Uint8Array.from(binary, c => c.charCodeAt(0));
+}
+async function getVertexAccessToken(env) {
+  const raw = env.GEMINI_SERVICE_ACCOUNT_JSON || "";
+  if (!raw || !env.GCP_PROJECT_ID) throw new Error("Configure GEMINI_SERVICE_ACCOUNT_JSON and GCP_PROJECT_ID in Worker.");
+  if (cachedAccessToken && Date.now() < cachedTokenExpiry - 60000) return cachedAccessToken;
+  const account = JSON.parse(raw);
+  if (!account.client_email || !account.private_key) throw new Error("Service account JSON lacks required signing fields.");
+  const now = Math.floor(Date.now() / 1000);
+  const unsigned = utf8Base64Url(JSON.stringify({ alg: "RS256", typ: "JWT" })) + "." +
+    utf8Base64Url(JSON.stringify({ iss: account.client_email, scope: "https://www.googleapis.com/auth/cloud-platform",
+      aud: account.token_uri || TOKEN_URL, iat: now, exp: now + 3600 }));
+  const key = await crypto.subtle.importKey("pkcs8", pemToBytes(account.private_key),
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+  const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(unsigned));
+  const assertion = unsigned + "." + base64Url(new Uint8Array(signature));
+  const response = await fetch(account.token_uri || TOKEN_URL, {
+    method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion })
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || !payload.access_token) throw new Error("Google OAuth token exchange failed (" + response.status + "): " +
+    safeDetail(payload.error_description || payload.error || "No access token"));
+  cachedAccessToken = payload.access_token;
+  cachedTokenExpiry = Date.now() + Math.max(60, Number(payload.expires_in) || 3600) * 1000;
+  return cachedAccessToken;
+}
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -38,7 +76,7 @@ function closeQuietly(socket, code = 1011, reason = "WebSocket relay closed") {
   } catch (_) {}
 }
 
-function bridgeSockets(clientSocket, upstreamSocket, requestId) {
+function bridgeSockets(clientSocket, upstreamSocket, requestId, projectId) {
   let finished = false;
   const stopBoth = (code, reason, source) => {
     if (finished) return;
@@ -54,7 +92,19 @@ function bridgeSockets(clientSocket, upstreamSocket, requestId) {
 
   clientSocket.addEventListener("message", (event) => {
     try {
-      if (upstreamSocket.readyState === WebSocket.OPEN) upstreamSocket.send(event.data);
+      if (upstreamSocket.readyState === WebSocket.OPEN) {
+        let outgoing = event.data;
+        if (typeof outgoing === "string") {
+          try {
+            const message = JSON.parse(outgoing);
+            if (message.setup) {
+              message.setup.model = "projects/" + projectId + "/locations/global/publishers/google/models/gemini-4-live-translate";
+              outgoing = JSON.stringify(message);
+            }
+          } catch (_) {}
+        }
+        upstreamSocket.send(outgoing);
+      }
     } catch (_) { stopBoth(1011, "Forwarding failed", "client_to_gemini"); }
   });
   upstreamSocket.addEventListener("message", (event) => {
@@ -84,8 +134,10 @@ export default {
         name: "SAFA TV Backend",
         status: "online",
         version: VERSION,
-        provider: "Google Gemini",
-        service: "Gemini Live WebSocket",
+        provider: "Google Cloud Gemini platform",
+        service: "Gemini 4 Live Translate",
+        oauthConfigured: Boolean(env.GEMINI_SERVICE_ACCOUNT_JSON),
+        projectConfigured: Boolean(env.GCP_PROJECT_ID),
         websocketPath: "/gemini-live",
         authentication: {
           proxyTokenConfigured: Boolean(env.SAFA_PROXY_TOKEN),
@@ -123,74 +175,41 @@ export default {
     diag(requestId, "proxy_auth_checked", { tokenMatches });
     if (!tokenMatches) return new Response("Unauthorized: invalid proxy token", { status: 401 });
 
-    const headerKey = request.headers.get("X-Goog-Api-Key") || "";
-    const apiKey = headerKey || env.GEMINI_API_KEY || "";
-    const keySource = headerKey ? "app_header" : (env.GEMINI_API_KEY ? "worker_secret" : "missing");
-    diag(requestId, "gemini_key_checked", { keyPresent: Boolean(apiKey), keySource });
-    if (!apiKey) return json({ error: "Gemini API key is missing" }, 401);
-
     try {
-      const upstreamUrl = new URL(GEMINI_LIVE_URL);
-      upstreamUrl.searchParams.set("key", apiKey);
-      diag(requestId, "upstream_connect_started", { keySource });
-
-      const upstreamResponse = await fetch(upstreamUrl.toString(), {
+      const accessToken = await getVertexAccessToken(env);
+      const projectId = String(env.GCP_PROJECT_ID).trim();
+      const upstreamResponse = await fetch(GEMINI_LIVE_URL, {
         method: "GET",
-        headers: { Upgrade: "websocket" },
+        headers: { Upgrade: "websocket", Authorization: "Bearer " + accessToken },
       });
-
       const upstreamSocket = upstreamResponse.webSocket;
-      diag(requestId, "upstream_response", {
-        status: upstreamResponse.status,
-        statusText: safeDetail(upstreamResponse.statusText, apiKey),
-        hasWebSocket: Boolean(upstreamSocket),
-        elapsedMs: Date.now() - started,
-      });
-
+      diag(requestId, "vertex_upstream_response", { status: upstreamResponse.status,
+        hasWebSocket: Boolean(upstreamSocket), elapsedMs: Date.now() - started });
       if (upstreamResponse.status !== 101 || !upstreamSocket) {
-        const detail = await upstreamResponse.text().catch(() => "");
-        const clean = safeDetail(detail, apiKey);
-        diag(requestId, "upstream_rejected", {
-          status: upstreamResponse.status,
-          detail: clean,
-        });
-        const upstreamStatus = upstreamResponse.status;
-        const likelyCause = upstreamStatus === 403
-          ? "Google rejected this API key or project: check Gemini API enablement, API-key restrictions, account/region eligibility, model access, and quota."
-          : upstreamStatus === 401
-            ? "Google did not accept the supplied Gemini API key."
-            : upstreamStatus === 429
-              ? "Gemini quota or request-rate limit was reached."
-              : upstreamStatus === 404
-                ? "The requested Gemini Live model or endpoint was not found for this API."
-                : "Google rejected the WebSocket handshake.";
+        const detail = safeDetail(await upstreamResponse.text().catch(() => ""));
+        diag(requestId, "vertex_upstream_rejected", { status: upstreamResponse.status, detail });
         return json({
-          error: "Gemini WebSocket handshake rejected",
-          upstreamStatus,
-          upstreamStatusText: safeDetail(upstreamResponse.statusText, apiKey),
-          detail: clean,
-          likelyCause,
+          error: "Gemini 4 Live Translate handshake rejected",
+          upstreamStatus: upstreamResponse.status,
+          detail,
+          likelyCause: upstreamResponse.status === 401 || upstreamResponse.status === 403
+            ? "Check service-account IAM permissions, Vertex AI API enablement, and project access."
+            : upstreamResponse.status === 404
+              ? "Check model availability and the global endpoint."
+              : "Check Google Cloud project, quota, and service availability.",
           diagnosticId: requestId,
         }, 502);
       }
-
       const pair = new WebSocketPair();
       const [clientSocket, workerSocket] = Object.values(pair);
-      bridgeSockets(workerSocket, upstreamSocket, requestId);
-      diag(requestId, "upstream_handshake_success", { elapsedMs: Date.now() - started });
-
+      bridgeSockets(workerSocket, upstreamSocket, requestId, projectId);
+      diag(requestId, "vertex_upstream_handshake_success", { elapsedMs: Date.now() - started });
       return new Response(null, { status: 101, webSocket: clientSocket });
     } catch (error) {
-      const message = safeDetail(error instanceof Error ? error.message : "upstream network error", apiKey);
-      diag(requestId, "upstream_exception", {
-        message,
-        elapsedMs: Date.now() - started,
-      });
-      return json({
-        error: "Could not connect to Gemini",
-        detail: message,
-        diagnosticId: requestId,
-      }, 502);
+      const message = safeDetail(error instanceof Error ? error.message : "Vertex connection failed");
+      diag(requestId, "vertex_exception", { message, elapsedMs: Date.now() - started });
+      return json({ error: "Could not connect to Gemini 4 Live Translate", detail: message,
+        diagnosticId: requestId }, 502);
     }
   },
 };
