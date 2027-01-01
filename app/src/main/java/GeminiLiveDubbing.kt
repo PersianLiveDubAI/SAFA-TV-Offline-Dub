@@ -117,15 +117,10 @@ class GeminiLiveDubbing(
      * model-access, or project-permission failures by retrying another model.
      */
     suspend fun connect() = withContext(Dispatchers.IO) {
+        check(apiKey.isNotBlank()) { "کلید Gemini وارد نشده است." }
         check(!closed.get()) { "نشست دوبله بسته شده است." }
-        check(proxyUrl.isNotBlank()) {
-            "برای Gemini 4 اتصال امن Cloudflare Worker لازم است؛ آدرس Worker در تنظیمات ساخت APK وارد نشده است."
-        }
-        check(proxyToken.isNotBlank()) {
-            "توکن اتصال Cloudflare تنظیم نشده است؛ GEMINI_PROXY_TOKEN را هنگام ساخت APK وارد کنید."
-        }
-        // Gemini 4 Live Translate is served by Vertex AI and requires OAuth.
-        // The Cloudflare Worker signs in with its service-account credential.
+        // Preserve the previously working AI Studio API-key connection.
+        // Use the Cloudflare relay only when the user has explicitly configured it.
         connectWith(LIVE_MODEL)
     }
 
