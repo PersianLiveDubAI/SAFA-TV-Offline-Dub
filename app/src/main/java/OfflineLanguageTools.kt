@@ -516,8 +516,9 @@ fun OfflineLanguageTools(
             useSmall -> "small"
             baseFilesValid -> "base"
             smallFilesValid -> {
-                check(memoryInfo.availMem >= 1_600L * 1024L * 1024L) {
-                    "فقط Whisper Small نصب است اما حافظه آزاد برای اجرای پایدار آن کافی نیست؛ Whisper Base را هم دانلود کنید."
+                check(memoryInfo.totalMem >= 5_500L * 1024L * 1024L &&
+                    memoryInfo.availMem >= 1_600L * 1024L * 1024L) {
+                    "این گوشی برای اجرای پایدار Whisper Small حافظه کافی ندارد؛ لطفاً Whisper Base را هم دانلود کنید تا موتور سبک‌تر انتخاب شود."
                 }
                 "small"
             }
@@ -571,8 +572,10 @@ fun OfflineLanguageTools(
                 // and avoids odd pauses when translated text contains multiple clauses.
                 maxNumSentences = 1
             )
-        ) } catch (error: Exception) {
-            try { rec.release() } catch (_: Exception) { }
+        ) } catch (error: Throwable) {
+            // Release the already-created native recognizer even if TTS allocation
+            // fails with OutOfMemoryError; otherwise repeated attempts leak native RAM.
+            try { rec.release() } catch (_: Throwable) { }
             throw error
         }
         rec to voice
@@ -783,8 +786,8 @@ fun OfflineLanguageTools(
         val memoryInfo = android.app.ActivityManager.MemoryInfo().also { info ->
             (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(info)
         }
-        val dualVoiceMemoryOk = memoryInfo.totalMem >= 5_500L * 1024L * 1024L &&
-            memoryInfo.availMem >= 1_100L * 1024L * 1024L && speakerDiarizer.isInstalled()
+        val dualVoiceMemoryOk = memoryInfo.totalMem >= 6_000L * 1024L * 1024L &&
+            memoryInfo.availMem >= 1_300L * 1024L * 1024L && speakerDiarizer.isInstalled()
         var alternateTts: OfflineTts? = null
         var alternateVoiceNote = when {
             !isPersianVoiceInstalled(alternateVoiceId) -> "صدای دوم ($alternateVoiceId) نصب نیست؛ دوبله با صدای انتخاب‌شده شروع می‌شود."
@@ -812,8 +815,11 @@ fun OfflineLanguageTools(
         // Requiring alternateTts here disabled speaker recognition on phones that
         // had only one voice installed, even when the diarization model was ready.
         // Keep a free-memory guard to avoid loading the native model under pressure.
-        val diarizationActive = speakerDiarizer.isInstalled() &&
-            diarizationMemory.availMem >= 1_200L * 1024L * 1024L &&
+        // Speaker models can consume substantial native memory. On phones with
+        // less than 6 GB RAM, skip diarization rather than risk Android killing the app.
+        val diarizationActive = memoryInfo.totalMem >= 6_000L * 1024L * 1024L &&
+            speakerDiarizer.isInstalled() &&
+            diarizationMemory.availMem >= 1_500L * 1024L * 1024L &&
             runCatching { speakerDiarizer.open(); true }.getOrElse {
                 speakerModelStatus = "مدل تشخیص گوینده بارگذاری نشد؛ صدای انتخاب‌شده استفاده می‌شود."
                 alternateVoiceNote = "موتور تشخیص گوینده بارگذاری نشد؛ دوبله با صدای انتخاب‌شده ادامه می‌یابد."
@@ -1328,6 +1334,14 @@ fun OfflineLanguageTools(
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (oom: OutOfMemoryError) {
+                // Surface a recoverable message instead of letting an allocation
+                // failure escape the Compose effect and terminate the process.
+                runCatching { System.gc() }
+                withContext(Dispatchers.Main) {
+                    status = "حافظه گوشی برای این مدل دوبله کافی نبود؛ برنامه دوبله را ایمن متوقف کرد. مدل Whisper Base را انتخاب کنید و برنامه‌های دیگر را ببندید."
+                    onOfflineDubChange(false)
+                }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
                     status = "خطای موتور آفلاین: ${e.localizedMessage ?: "نامشخص"}"
