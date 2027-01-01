@@ -815,11 +815,13 @@ fun OfflineLanguageTools(
         // Requiring alternateTts here disabled speaker recognition on phones that
         // had only one voice installed, even when the diarization model was ready.
         // Keep a free-memory guard to avoid loading the native model under pressure.
-        // Speaker models can consume substantial native memory. On phones with
-        // less than 6 GB RAM, skip diarization rather than risk Android killing the app.
-        val diarizationActive = memoryInfo.totalMem >= 6_000L * 1024L * 1024L &&
+        // The diarization models are small enough to run serially alongside the
+        // Base recognizer on 4-GB devices. Keep the second TTS model behind the
+        // stricter 6-GB dualVoiceMemoryOk gate above, but do not disable speaker
+        // recognition solely because the phone has less than 6 GB of RAM.
+        val diarizationActive = memoryInfo.totalMem >= 4_000L * 1024L * 1024L &&
             speakerDiarizer.isInstalled() &&
-            diarizationMemory.availMem >= 1_500L * 1024L * 1024L &&
+            diarizationMemory.availMem >= 1_100L * 1024L * 1024L &&
             runCatching { speakerDiarizer.open(); true }.getOrElse {
                 speakerModelStatus = "مدل تشخیص گوینده بارگذاری نشد؛ صدای انتخاب‌شده استفاده می‌شود."
                 alternateVoiceNote = "موتور تشخیص گوینده بارگذاری نشد؛ دوبله با صدای انتخاب‌شده ادامه می‌یابد."
