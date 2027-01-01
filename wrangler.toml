@@ -1,5 +1,5 @@
 name = "safa-tv-gemini"
-main = "src/index.js"
+main = "cloudflare-worker/src/index.js"
 compatibility_date = "2026-12-18"
 
 [observability]
