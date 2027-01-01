@@ -748,7 +748,8 @@ fun OfflineLanguageTools(
             val firstKey = Math.floorMod(offlineAiKeyCursor.getAndIncrement(), keysForOfflineAssist.size)
             // Retry a small number of saved keys for transient quota/network failures;
             // never turn a single slow cloud request into a long dubbing backlog.
-            val attempts = minOf(3, keysForOfflineAssist.size)
+            // One bounded attempt only: repeated key rotation adds seconds of delay per phrase.
+            val attempts = 1
             for (attempt in 0 until attempts) {
                 val key = keysForOfflineAssist[(firstKey + attempt) % keysForOfflineAssist.size]
                 try {
@@ -1025,7 +1026,7 @@ fun OfflineLanguageTools(
                             // Prefer complete thoughts over short ASR fragments.
                             // Whisper often omits punctuation, so use a conservative
                             // word limit as a secondary flush condition.
-                            val longEnough = buffered.split(Regex("\\s+")).size >= 14
+                            val longEnough = buffered.split(Regex("\\s+")).size >= 10
                             if (endsSentence || longEnough) flushPending()
                         } else if (pending.isNotEmpty() && pendingSince > 0 && now - pendingSince >= 1_100L) {
                             // Give the speaker a natural pause to finish the thought;
@@ -2268,10 +2269,10 @@ private fun decodeGeminiPcm(bytes: ByteArray, mimeType: String): Pair<FloatArray
 private suspend fun translateWithGeminiText(apiKey: String, sourceText: String, sourceLanguage: String): String {
     require(apiKey.isNotBlank() && sourceText.isNotBlank())
     val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(18, TimeUnit.SECONDS)
-        .writeTimeout(8, TimeUnit.SECONDS)
-        .callTimeout(22, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(7, TimeUnit.SECONDS)
+        .writeTimeout(4, TimeUnit.SECONDS)
+        .callTimeout(9, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false)
         .build()
     val instruction = """You are a senior professional audiovisual dialogue adapter and dubbing translator.
