@@ -30,45 +30,31 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      # Do not use setup-android here.
-      # It may request the obsolete SDK package named "tools".
-      - name: Locate Android SDK
+      # Install Android SDK without deprecated "tools" package
+      - name: Install Android SDK
         shell: bash
         run: |
           set -euo pipefail
 
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${ANDROID_HOME}" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
 
-          test -d "$SDK_ROOT"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-
-          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" \
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" \
             -type f -name sdkmanager | sort -V | tail -n 1)"
 
           if [[ -z "$SDKMANAGER" ]]; then
-            echo "::error::Android SDK command-line tools not found."
+            echo "::error::Android sdkmanager not found."
             exit 1
           fi
 
-          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
-          echo "Android SDK found: $SDK_ROOT"
-          "$SDKMANAGER" --version
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
 
-      - name: Install Android SDK packages
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
-            --install \
+          "$SDKMANAGER" --install \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-          yes | "$SDKMANAGER" \
-            --sdk_root="$ANDROID_HOME" \
-            --licenses >/dev/null || true
+          echo "Android SDK installation completed."
 
       - name: Prepare persistent Android signing key
         shell: bash
@@ -77,7 +63,10 @@ jobs:
         run: |
           set -euo pipefail
 
-          test -n "$ANDROID_KEYSTORE_BASE64"
+          test -n "$ANDROID_KEYSTORE_BASE64" || {
+            echo "::error::Missing ANDROID_KEYSTORE_BASE64 secret."
+            exit 1
+          }
 
           printf '%s' "$ANDROID_KEYSTORE_BASE64" \
             | base64 --decode > "$RUNNER_TEMP/safa-release.jks"
@@ -85,7 +74,7 @@ jobs:
           test -s "$RUNNER_TEMP/safa-release.jks"
           chmod 600 "$RUNNER_TEMP/safa-release.jks"
 
-      - name: Build debug APK
+      - name: Build signed debug APK
         shell: bash
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -97,56 +86,66 @@ jobs:
         run: |
           set -euo pipefail
 
-          test -n "$ANDROID_KEYSTORE_PASSWORD"
-          test -n "$ANDROID_KEY_ALIAS"
-          test -n "$ANDROID_KEY_PASSWORD"
+          test -n "$ANDROID_KEYSTORE_PASSWORD" || {
+            echo "::error::Missing ANDROID_KEYSTORE_PASSWORD."
+            exit 1
+          }
 
-          VERSION_CODE="$(awk '/versionCode =/ {
-            gsub(/[^0-9]/, "")
-            print
-            exit
-          }' app/build.gradle.kts)"
+          test -n "$ANDROID_KEY_ALIAS" || {
+            echo "::error::Missing ANDROID_KEY_ALIAS."
+            exit 1
+          }
 
-          VERSION_NAME="$(awk -F'"' '/versionName =/ {
-            print $2
-            exit
-          }' app/build.gradle.kts)"
+          test -n "$ANDROID_KEY_PASSWORD" || {
+            echo "::error::Missing ANDROID_KEY_PASSWORD."
+            exit 1
+          }
+
+          KEYSTORE="$RUNNER_TEMP/safa-release.jks"
+
+          keytool -list \
+            -keystore "$KEYSTORE" \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null
+
+          keytool -certreq \
+            -alias "$ANDROID_KEY_ALIAS" \
+            -keystore "$KEYSTORE" \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+            -keypass "$ANDROID_KEY_PASSWORD" \
+            -file "$RUNNER_TEMP/safa-key-check.csr" >/dev/null
+
+          rm -f "$RUNNER_TEMP/safa-key-check.csr"
+
+          CERT_SHA="$(
+            keytool -exportcert \
+              -alias "$ANDROID_KEY_ALIAS" \
+              -keystore "$KEYSTORE" \
+              -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+              | sha256sum | awk '{print toupper($1)}'
+          )"
+
+          echo "Signing certificate SHA-256: $CERT_SHA"
+
+          VERSION_CODE="$(
+            awk '/versionCode =/ {
+              gsub(/[^0-9]/, "")
+              print
+              exit
+            }' app/build.gradle.kts
+          )"
+
+          VERSION_NAME="$(
+            awk -F'"' '/versionName =/ {
+              print $2
+              exit
+            }' app/build.gradle.kts
+          )"
 
           [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]
           [[ -n "$VERSION_NAME" ]]
 
           echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
           echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
-
-          KEYSTORE="$RUNNER_TEMP/safa-release.jks"
-
-          # Validate persistent signing credentials.
-          if ! keytool -list \
-            -keystore "$KEYSTORE" \
-            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
-            >/dev/null 2>&1; then
-
-            echo "::error::Keystore password is incorrect."
-            exit 1
-          fi
-
-          if ! keytool -certreq \
-            -alias "$ANDROID_KEY_ALIAS" \
-            -keystore "$KEYSTORE" \
-            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
-            -keypass "$ANDROID_KEY_PASSWORD" \
-            -file "$RUNNER_TEMP/safa-key-check.csr" \
-            >/dev/null 2>&1; then
-
-            echo "::error::Signing alias or key password is incorrect."
-            exit 1
-          fi
-
-          rm -f "$RUNNER_TEMP/safa-key-check.csr"
-
-          echo "Persistent signing credentials validated."
-
-          CERT_SHA="38ce60368b0e944fada6db34f72705027a9cbf45677f931caa197a45f833e5df"
 
           args=(
             --no-daemon
@@ -158,13 +157,11 @@ jobs:
             :app:assembleDebug
           )
 
-          if [[ -n "$GEMINI_PROXY_URL" ]]; then
+          [[ -z "$GEMINI_PROXY_URL" ]] || \
             args+=("-PGEMINI_PROXY_URL=$GEMINI_PROXY_URL")
-          fi
 
-          if [[ -n "$GEMINI_PROXY_TOKEN" ]]; then
+          [[ -z "$GEMINI_PROXY_TOKEN" ]] || \
             args+=("-PGEMINI_PROXY_TOKEN=$GEMINI_PROXY_TOKEN")
-          fi
 
           gradle "${args[@]}"
 
@@ -182,14 +179,13 @@ jobs:
           p = sys.argv[1]
           z = zipfile.ZipFile(p)
           n = set(z.namelist())
-          m = {"AndroidManifest.xml", "classes.dex"} - n
-          b = z.testzip()
+          missing = {"AndroidManifest.xml", "classes.dex"} - n
+          bad = z.testzip()
           z.close()
-          raise SystemExit(
-              ("APK missing: " + ", ".join(sorted(m)))
-              if m else
-              ("Corrupt APK entry: " + str(b) if b else 0)
-          )
+          if missing:
+              raise SystemExit("APK missing: " + ", ".join(sorted(missing)))
+          if bad:
+              raise SystemExit("Corrupt APK entry: " + str(bad))
           ' "$APK"
 
           mkdir -p artifact
@@ -207,7 +203,7 @@ jobs:
             "versionName": "$VERSION_NAME",
             "apkUrl": "https://github.com/PersianLiveDubAI/SAFA-TV-Offline-Dub/releases/download/v$VERSION_NAME/app-debug.apk",
             "sha256": "$APK_SHA256",
-            "notes": "نسخه جدید SAFA TV؛ اصلاح پایداری دوبله آفلاین و امضای دائمی برای به‌روزرسانی‌های بعدی."
+            "notes": "نسخه جدید SAFA TV"
           }
           EOF
 
@@ -215,8 +211,6 @@ jobs:
 
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" \
             verify --verbose --print-certs artifact/app-debug.apk
-
-          echo "APK validation and persistent signing successful."
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -251,7 +245,10 @@ jobs:
             const owner = context.repo.owner;
             const repo = context.repo.repo;
             const path = 'update-server/latest.json';
-            const content = fs.readFileSync('artifact/latest.json', 'utf8');
+            const content = fs.readFileSync(
+              'artifact/latest.json',
+              'utf8'
+            );
 
             let sha;
 
