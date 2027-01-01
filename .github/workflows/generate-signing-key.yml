@@ -1,0 +1,58 @@
+name: SAFA TV Generate Signing Key
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Generate permanent signing key
+        shell: bash
+        env:
+          NEW_KEY_PASSWORD: ${{ secrets.NEW_SAFA_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$NEW_KEY_PASSWORD" || {
+            echo "::error::Create the NEW_SAFA_KEY_PASSWORD Actions secret first."
+            exit 1
+          }
+          mkdir -p signing-output
+          keytool -genkeypair -v \
+            -keystore signing-output/safa-release.jks \
+            -storetype PKCS12 \
+            -storepass "$NEW_KEY_PASSWORD" \
+            -keypass "$NEW_KEY_PASSWORD" \
+            -alias safa \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=SAFA TV, OU=Android, O=SAFA, L=Unknown, ST=Unknown, C=US"
+          base64 -w 0 signing-output/safa-release.jks > signing-output/ANDROID_KEYSTORE_BASE64.txt
+          keytool -exportcert -alias safa -keystore signing-output/safa-release.jks \
+            -storepass "$NEW_KEY_PASSWORD" | sha256sum | awk '{print toupper($1)}' \
+            > signing-output/CERTIFICATE_SHA256.txt
+          cat > signing-output/SECRET_NAMES.txt <<'EOF'
+          Create these four GitHub Actions repository secrets:
+          ANDROID_KEYSTORE_BASE64 = entire contents of ANDROID_KEYSTORE_BASE64.txt
+          ANDROID_KEYSTORE_PASSWORD = the exact password stored as NEW_SAFA_KEY_PASSWORD
+          ANDROID_KEY_ALIAS = safa
+          ANDROID_KEY_PASSWORD = the exact password stored as NEW_SAFA_KEY_PASSWORD
+          Keep this keystore and password backed up securely. Never commit them to the repository.
+          EOF
+          rm -f signing-output/safa-release.jks
+
+      - name: Upload signing setup files
+        uses: actions/upload-artifact@v4
+        with:
+          name: SAFA-TV-signing-setup
+          path: signing-output/
+          if-no-files-found: error
+          retention-days: 1
