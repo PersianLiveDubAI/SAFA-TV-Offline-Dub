@@ -20,7 +20,8 @@ import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
 
 // Obfuscated endpoint; this is not a secret and can be recovered from the APK.
-private fun updateManifestUrl(): String = intArrayOf(33,61,61,57,58,115,102,102,57,44,59,58,32,40,39,37,32,63,44,45,60,43,40,32,103,46,32,61,33,60,43,103,32,38,102,58,40,47,40,100,61,63,100,60,57,45,40,61,44,102,37,40,61,44,58,61,103,35,58,38,39).map { (it xor 73).toChar() }.joinToString("")
+private fun updateManifestUrl(): String =
+    "https://raw.githubusercontent.com/PersianLiveDubAI/SAFA-TV-Offline-Dub/refs/heads/main/update-server/latest.json"
 private const val UPDATE_SUPPORT_URL = "https://t.me/Tnhabrayto"
 
 private fun openUpdateSupport(ctx: Context) {
@@ -35,8 +36,7 @@ private data class Release(val code: Long, val name: String, val url: String, va
 
 private fun checkRelease(ctx: Context): Release? {
     val primary = updateManifestUrl()
-    val mirror = primary.replace("https://persianlivedubai.github.io/safa-tv-update/",
-        "https://raw.githubusercontent.com/PersianLiveDubAI/safa-tv-update/refs/heads/main/")
+    val mirror = "https://github.com/PersianLiveDubAI/SAFA-TV-Offline-Dub/raw/refs/heads/main/update-server/latest.json"
     var last: Exception? = null
     for (endpoint in listOf(primary, mirror)) {
         try { return checkReleaseAt(ctx, endpoint) }
