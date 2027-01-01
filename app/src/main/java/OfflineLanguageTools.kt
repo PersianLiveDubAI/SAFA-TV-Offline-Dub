@@ -819,7 +819,7 @@ fun OfflineLanguageTools(
         // Base recognizer on 4-GB devices. Keep the second TTS model behind the
         // stricter 6-GB dualVoiceMemoryOk gate above, but do not disable speaker
         // recognition solely because the phone has less than 6 GB of RAM.
-        val diarizationActive = memoryInfo.totalMem >= 4_000L * 1024L * 1024L &&
+        val diarizationActive = memoryInfo.totalMem >= 3_000L * 1024L * 1024L &&
             speakerDiarizer.isInstalled() &&
             diarizationMemory.availMem >= 1_100L * 1024L * 1024L &&
             runCatching { speakerDiarizer.open(); true }.getOrElse {
@@ -882,6 +882,8 @@ fun OfflineLanguageTools(
             val pending = StringBuilder()
             var pendingSince = 0L
             var pendingVoiceClass = SpeakerDiarizationEngine.VoiceClass.UNKNOWN
+            var lastDiarizedVoiceClass = SpeakerDiarizationEngine.VoiceClass.UNKNOWN
+            var lastDiarizedAt = 0L
             fun flushPending() {
                 val text = pending.toString().trim()
                 pending.clear()
@@ -901,6 +903,16 @@ fun OfflineLanguageTools(
                             phraseVoiceClass = dominant?.voiceClass ?: SpeakerDiarizationEngine.VoiceClass.UNKNOWN
                             if (dominant != null) {
                                 speakerModelStatus = "گوینده ${dominant.speakerId + 1} · ${when (dominant.voiceClass) { SpeakerDiarizationEngine.VoiceClass.MALE -> "مردانه"; SpeakerDiarizationEngine.VoiceClass.FEMALE -> "زنانه"; else -> "نامشخص" }} · اطمینان ${(dominant.confidence * 100).toInt()}٪"
+                                if (dominant.voiceClass != SpeakerDiarizationEngine.VoiceClass.UNKNOWN) {
+                                    lastDiarizedVoiceClass = dominant.voiceClass
+                                    lastDiarizedAt = SystemClock.elapsedRealtime()
+                                }
+                            } else if (lastDiarizedVoiceClass != SpeakerDiarizationEngine.VoiceClass.UNKNOWN &&
+                                SystemClock.elapsedRealtime() - lastDiarizedAt <= 3_000L) {
+                                // Very short VAD phrases are below sherpa's 2-second
+                                // minimum. Reuse the most recent reliable voice label
+                                // briefly instead of reverting every fragment to default.
+                                phraseVoiceClass = lastDiarizedVoiceClass
                             }
                         }.onFailure { speakerModelStatus = "تشخیص گوینده موقتاً ناموفق بود؛ صدای پیش‌فرض استفاده می‌شود." }
                     }
