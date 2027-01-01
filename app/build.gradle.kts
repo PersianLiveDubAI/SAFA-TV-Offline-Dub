@@ -6,6 +6,10 @@ plugins {
 val geminiProxyUrl = providers.gradleProperty("GEMINI_PROXY_URL").orElse("").get()
 val geminiProxyToken = providers.gradleProperty("GEMINI_PROXY_TOKEN").orElse("").get()
 val safaSigningCertSha256 = providers.gradleProperty("SAFA_SIGNING_CERT_SHA256").orElse("").get()
+val safaKeystorePath = providers.gradleProperty("SAFA_KEYSTORE_FILE").orElse("").get()
+val safaKeystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD").orEmpty()
+val safaKeyAlias = System.getenv("ANDROID_KEY_ALIAS").orEmpty()
+val safaKeyPassword = System.getenv("ANDROID_KEY_PASSWORD").orEmpty()
 fun quotedBuildConfig(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 android {
@@ -15,11 +19,28 @@ android {
         applicationId = "com.safatv.offlinedub.newinstall"
         minSdk = 24
         targetSdk = 35
-        versionCode = 113
-        versionName = "0.8.107"
+        versionCode = 114
+        versionName = "0.8.108"
         buildConfigField("String", "GEMINI_PROXY_URL", quotedBuildConfig(geminiProxyUrl))
         buildConfigField("String", "GEMINI_PROXY_TOKEN", quotedBuildConfig(geminiProxyToken))
         buildConfigField("String", "SAFA_SIGNING_CERT_SHA256", quotedBuildConfig(safaSigningCertSha256))
+    }
+    signingConfigs {
+        create("safaPersistent") {
+            if (safaKeystorePath.isNotBlank()) {
+                storeFile = file(safaKeystorePath)
+                storePassword = safaKeystorePassword
+                keyAlias = safaKeyAlias
+                keyPassword = safaKeyPassword
+            }
+        }
+    }
+    buildTypes {
+        getByName("debug") {
+            if (safaKeystorePath.isNotBlank()) {
+                signingConfig = signingConfigs.getByName("safaPersistent")
+            }
+        }
     }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions {
