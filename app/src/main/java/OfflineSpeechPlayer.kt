@@ -8,6 +8,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Reuses a PCM-16 AudioTrack across consecutive offline TTS segments.
@@ -18,6 +20,9 @@ import kotlinx.coroutines.withContext
  * samples and the main ExoPlayer audio path untouched.
  */
 internal class OfflineSpeechPlayer {
+    // The live dubbing worker and the manual "play again" action can both request
+    // speech output. Serialize them so PCM writes never interleave on one AudioTrack.
+    private val playbackMutex = Mutex()
     @Volatile private var track: AudioTrack? = null
     @Volatile private var sampleRate: Int = 0
 
@@ -59,7 +64,8 @@ internal class OfflineSpeechPlayer {
         return created
     }
 
-    suspend fun play(samples: FloatArray, rate: Int) = withContext(Dispatchers.IO) {
+    suspend fun play(samples: FloatArray, rate: Int) = playbackMutex.withLock {
+        withContext(Dispatchers.IO) {
         if (samples.isEmpty()) return@withContext
         val output = obtainTrack(rate)
         if (output.playState != AudioTrack.PLAYSTATE_PLAYING) output.play()
@@ -85,6 +91,7 @@ internal class OfflineSpeechPlayer {
             val remaining = (targetFrame - playedFrame) and 0xffffffffL
             if (remaining == 0L || remaining > 0x7fffffffL) break
             delay(15)
+        }
         }
     }
 
