@@ -29,6 +29,9 @@ android {
         create("safaPersistent") {
             if (safaKeystorePath.isNotBlank()) {
                 storeFile = file(safaKeystorePath)
+                // Java 17 keytool creates PKCS12 keystores by default, even
+                // when the filename ends in .jks. Declare the actual format.
+                storeType = "PKCS12"
                 storePassword = safaKeystorePassword
                 keyAlias = safaKeyAlias
                 keyPassword = safaKeyPassword
