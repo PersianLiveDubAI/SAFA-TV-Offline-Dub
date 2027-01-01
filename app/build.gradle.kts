@@ -19,8 +19,8 @@ android {
         applicationId = "com.safatv.offlinedub.newinstall"
         minSdk = 24
         targetSdk = 35
-        versionCode = 114
-        versionName = "0.8.108"
+        versionCode = 115
+        versionName = "0.8.109"
         buildConfigField("String", "GEMINI_PROXY_URL", quotedBuildConfig(geminiProxyUrl))
         buildConfigField("String", "GEMINI_PROXY_TOKEN", quotedBuildConfig(geminiProxyToken))
         buildConfigField("String", "SAFA_SIGNING_CERT_SHA256", quotedBuildConfig(safaSigningCertSha256))
