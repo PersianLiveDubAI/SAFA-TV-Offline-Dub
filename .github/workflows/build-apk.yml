@@ -39,18 +39,31 @@ jobs:
           sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
           yes | sdkmanager --licenses >/dev/null || true
 
-      - name: Prepare persistent Android signing key
+      - name: Prepare Android signing
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          test -n "$ANDROID_KEYSTORE_BASE64" || { echo "::error::Missing ANDROID_KEYSTORE_BASE64 secret."; exit 1; }
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/safa-release.jks"
-          test -s "$RUNNER_TEMP/safa-release.jks"
-          chmod 600 "$RUNNER_TEMP/safa-release.jks"
+          if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" && -n "$ANDROID_KEY_ALIAS" && -n "$ANDROID_KEY_PASSWORD" ]]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/safa-release.jks"
+            test -s "$RUNNER_TEMP/safa-release.jks"
+            chmod 600 "$RUNNER_TEMP/safa-release.jks"
+            keytool -list -keystore "$RUNNER_TEMP/safa-release.jks" -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null
+            keytool -certreq -alias "$ANDROID_KEY_ALIAS" -keystore "$RUNNER_TEMP/safa-release.jks" \
+              -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" \
+              -file "$RUNNER_TEMP/safa-key-check.csr" >/dev/null
+            rm -f "$RUNNER_TEMP/safa-key-check.csr"
+            echo "SAFA_USE_PERSISTENT_SIGNING=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Persistent signing secrets are not all configured. Building with the standard Android debug key; this APK cannot update an installation signed with a different key."
+            echo "SAFA_USE_PERSISTENT_SIGNING=false" >> "$GITHUB_ENV"
+          fi
 
-      - name: Build signed debug APK
+      - name: Build debug APK
         shell: bash
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -60,21 +73,6 @@ jobs:
           GEMINI_PROXY_TOKEN: ${{ secrets.SAFA_PROXY_TOKEN || '' }}
         run: |
           set -euo pipefail
-          test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo "::error::Missing ANDROID_KEYSTORE_PASSWORD secret."; exit 1; }
-          test -n "$ANDROID_KEY_ALIAS" || { echo "::error::Missing ANDROID_KEY_ALIAS secret."; exit 1; }
-          test -n "$ANDROID_KEY_PASSWORD" || { echo "::error::Missing ANDROID_KEY_PASSWORD secret."; exit 1; }
-
-          KEYSTORE="$RUNNER_TEMP/safa-release.jks"
-          keytool -list -keystore "$KEYSTORE" -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null
-          keytool -certreq -alias "$ANDROID_KEY_ALIAS" -keystore "$KEYSTORE" \
-            -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" \
-            -file "$RUNNER_TEMP/safa-key-check.csr" >/dev/null
-          rm -f "$RUNNER_TEMP/safa-key-check.csr"
-
-          CERT_SHA="$(keytool -exportcert -alias "$ANDROID_KEY_ALIAS" -keystore "$KEYSTORE" \
-            -storepass "$ANDROID_KEYSTORE_PASSWORD" | sha256sum | awk '{print toupper($1)}')"
-          echo "Signing certificate SHA-256: $CERT_SHA"
-
           VERSION_CODE="$(awk '/versionCode =/ {gsub(/[^0-9]/, ""); print; exit}' app/build.gradle.kts)"
           VERSION_NAME="$(awk -F'"' '/versionName =/ {print $2; exit}' app/build.gradle.kts)"
           [[ "$VERSION_CODE" =~ ^[0-9]+$ ]]
@@ -82,8 +80,14 @@ jobs:
           echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
           echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
 
-          args=(--no-daemon "-PSAFA_KEYSTORE_FILE=$KEYSTORE" "-PSAFA_SIGNING_CERT_SHA256=$CERT_SHA"
-            --stacktrace --warning-mode all clean :app:assembleDebug)
+          args=(--no-daemon --stacktrace --warning-mode all clean :app:assembleDebug)
+          if [[ "$SAFA_USE_PERSISTENT_SIGNING" == "true" ]]; then
+            KEYSTORE="$RUNNER_TEMP/safa-release.jks"
+            CERT_SHA="$(keytool -exportcert -alias "$ANDROID_KEY_ALIAS" -keystore "$KEYSTORE" \
+              -storepass "$ANDROID_KEYSTORE_PASSWORD" | sha256sum | awk '{print toupper($1)}')"
+            echo "Signing certificate SHA-256: $CERT_SHA"
+            args+=("-PSAFA_KEYSTORE_FILE=$KEYSTORE" "-PSAFA_SIGNING_CERT_SHA256=$CERT_SHA")
+          fi
           [[ -z "$GEMINI_PROXY_URL" ]] || args+=("-PGEMINI_PROXY_URL=$GEMINI_PROXY_URL")
           [[ -z "$GEMINI_PROXY_TOKEN" ]] || args+=("-PGEMINI_PROXY_TOKEN=$GEMINI_PROXY_TOKEN")
           gradle "${args[@]}"
