@@ -1,7 +1,8 @@
+
 {
-  "versionCode": 111,
-  "versionName": "0.8.105",
-  "apkUrl": "https://YOUR-APK-HOST.example/safa/app-release.apk",
-  "sha256": "REPLACE_WITH_REAL_SHA256",
-  "notes": "توضیحات نسخه جدید"
+  "versionCode": 114,
+  "versionName": "0.8.108",
+  "apkUrl": "https://github.com/PersianLiveDubAI/SAFA-TV-Offline-Dub/releases/download/v0.8.108/app-debug.apk",
+  "sha256": "0e43a49769feb2cff5a4bfa4c7ebff7300df86d9c027cab944f786d15db1852a",
+  "notes": "نسخه جدید SAFA TV"
 }
