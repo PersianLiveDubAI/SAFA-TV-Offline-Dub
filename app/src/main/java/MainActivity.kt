@@ -1348,7 +1348,7 @@ private fun VideoQualityControl(
 @Composable private fun PlayerSurface(player: ExoPlayer, modifier: Modifier) {
     AndroidView(modifier=modifier, factory={ ctx -> PlayerView(ctx).apply {
         this.player=player; useController=true; setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
-        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
     } }, update={it.player=player})
 }
 
@@ -1381,7 +1381,10 @@ private fun LiveMoviesPanel(
     var checking by remember { mutableStateOf("") }
     var health by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     val visible = channels.filter { query.isBlank() || it.name.contains(query, true) }
-    Column(Modifier.fillMaxSize().background(Color(0xFF062B38)).padding(6.dp)) {
+    Column(
+        Modifier.fillMaxSize().background(Color(0xFF062B38))
+            .then(if (playerFullscreen) Modifier else Modifier.padding(6.dp))
+    ) {
         if (playerFullscreen) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 PlayerSurface(player, Modifier.fillMaxSize())
