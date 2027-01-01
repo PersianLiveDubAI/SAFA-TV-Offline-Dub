@@ -346,12 +346,19 @@ fun OfflineLanguageTools(
         var lastFailure: Exception? = null
         val keyFailureDetails = mutableListOf<String>()
         activeGeminiKeyIndex = -1
-        var attempt = 0
-        var retryNetwork = true
-        while (connectedSession == null && attempt < 5 && retryNetwork) {
-            geminiKeyStates.indices.forEach { geminiKeyStates[it] = if (it < geminiKeys.size) "idle" else "empty" }
-            for ((keyIndex, candidateKey) in geminiKeys.withIndex()) {
-                geminiKeyStates[keyIndex] = "testing"
+        var stopAfterFailure = false
+
+        // Do not rotate through all keys for a network/Worker outage.
+        // Retry the same key briefly; move to another key only for an explicit 401.
+        for ((keyIndex, candidateKey) in geminiKeys.withIndex()) {
+            if (stopAfterFailure || connectedSession != null) break
+            geminiKeyStates.indices.forEach { index ->
+                geminiKeyStates[index] = if (index < geminiKeys.size) "idle" else "empty"
+            }
+            geminiKeyStates[keyIndex] = "testing"
+            var keyConnected = false
+
+            for (networkAttempt in 0..2) {
                 val candidateSession = GeminiLiveDubbing(
                     apiKey = candidateKey,
                     onStatus = statusCallback,
@@ -359,15 +366,16 @@ fun OfflineLanguageTools(
                     initialOutputVolume = onlineDubVolume
                 )
                 try {
-                    geminiKeyStatus = if (attempt == 0)
-                        "در حال آزمایش کلید AI شماره ${keyIndex + 1} از ${geminiKeys.size}…"
-                    else "تلاش مجدد شبکه ${attempt + 1} از 5؛ کلید ${keyIndex + 1}…"
+                    geminiKeyStatus = if (networkAttempt == 0)
+                        "در حال اتصال با کلید شماره ${keyIndex + 1} از ${geminiKeys.size}…"
+                    else "اتصال قطع شد؛ تلاش مجدد با همان کلید (${networkAttempt + 1} از 3)…"
                     status = geminiKeyStatus
                     candidateSession.connect()
                     connectedSession = candidateSession
                     activeGeminiKeyIndex = keyIndex
                     geminiKeyStates[keyIndex] = "connected"
                     geminiKeyStatus = "اتصال با کلید شماره ${keyIndex + 1} موفق شد؛ دوبله زنده فعال است."
+                    keyConnected = true
                     break
                 } catch (cancelled: CancellationException) {
                     candidateSession.close()
@@ -377,26 +385,40 @@ fun OfflineLanguageTools(
                     lastFailure = e
                     val detail = e.localizedMessage ?: "خطای نامشخص"
                     keyFailureDetails += "کلید ${keyIndex + 1}: $detail"
-                    geminiKeyStates[keyIndex] = "failed"
-                    if (detail.contains("Gemini HTTP 400", true) ||
-                        detail.contains("Gemini HTTP 401", true) ||
-                        detail.contains("Gemini HTTP 403", true) ||
-                        detail.contains("Gemini HTTP 404", true) ||
-                        detail.contains("Gemini HTTP 429", true) ||
-                        detail.contains("PERMISSION_DENIED", true)) {
-                        retryNetwork = false
+                    val unauthorized = detail.contains("Gemini HTTP 401", true) ||
+                        detail.contains("UNAUTHENTICATED", true)
+                    val explicitHttpFailure = Regex("Gemini HTTP \\d{3}", RegexOption.IGNORE_CASE)
+                        .containsMatchIn(detail) || detail.contains("PERMISSION_DENIED", true)
+
+                    if (unauthorized) {
+                        // A 401 can be specific to this key; try the next saved key.
+                        geminiKeyStates[keyIndex] = "failed"
+                        break
+                    }
+
+                    if (explicitHttpFailure) {
+                        // 403/404/429 and request errors are not fixed by cycling keys
+                        // from the same project.
+                        geminiKeyStates[keyIndex] = "failed"
+                        stopAfterFailure = true
+                        break
+                    }
+
+                    if (networkAttempt < 2) {
+                        val waitMs = if (networkAttempt == 0) 2_000L else 5_000L
+                        geminiKeyStatus = "اختلال شبکه یا واسط اتصال؛ همان کلید پس از ${waitMs / 1000} ثانیه دوباره امتحان می‌شود."
+                        status = geminiKeyStatus
+                        delay(waitMs)
+                    } else {
+                        geminiKeyStates[keyIndex] = "failed"
+                        // A network failure is shared by all keys; do not rotate them.
+                        stopAfterFailure = true
                     }
                 }
-                if (connectedSession != null) break
             }
-            if (connectedSession == null && retryNetwork && attempt < 4) {
-                attempt++
-                val waitMs = when (attempt) { 1 -> 1_000L; 2 -> 2_000L; 3 -> 4_000L; else -> 8_000L }
-                geminiKeyStatus = "اتصال شبکه برقرار نشد؛ تلاش مجدد خودکار تا ${attempt + 1} از 5…"
-                status = geminiKeyStatus
-                delay(waitMs)
-            }
+            if (keyConnected) break
         }
+
         val session = connectedSession
         if (session != null) {
             liveSessionRef.set(session)
@@ -407,11 +429,9 @@ fun OfflineLanguageTools(
             val e = lastFailure ?: IllegalStateException("هیچ کلید AI ذخیره نشده است.")
             val detail = e.localizedMessage ?: "خطای شبکه یا API"
             geminiKeyStatus = if (detail.contains("Unable to resolve host", ignoreCase = true) || detail.contains("UnknownHost", ignoreCase = true))
-                "DNS گوشی سرور Gemini را پیدا نکرد؛ اینترنت، DNS خصوصی یا VPN را بررسی کنید. همه کلیدهای ذخیره‌شده محفوظ هستند."
-            else "اتصال با همه کلیدهای ذخیره‌شده ناموفق بود. آخرین خطا: $detail" +
-                if (keyFailureDetails.isNotEmpty()) "\n" + keyFailureDetails.takeLast(4).joinToString("\n") else ""
-            // Keep the user's requested Live switch enabled. A later toggle or
-            // network retry can reconnect without silently changing preferences.
+                "DNS گوشی سرور Gemini را پیدا نکرد؛ اینترنت، DNS خصوصی یا VPN را بررسی کنید. کلیدها محفوظ هستند."
+            else "اتصال Gemini برقرار نشد. آخرین خطا: $detail" +
+                if (keyFailureDetails.isNotEmpty()) "\\n" + keyFailureDetails.takeLast(4).joinToString("\\n") else ""
             onGeminiStateChange(geminiKeys.isNotEmpty(), false, geminiKeyStatus)
         }
     }
