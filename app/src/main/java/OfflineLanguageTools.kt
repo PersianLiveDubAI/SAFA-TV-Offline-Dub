@@ -729,20 +729,30 @@ fun OfflineLanguageTools(
         // user's existing encrypted Gemini keys but does not read or modify the Live switch.
         val keysForOfflineAssist = geminiKeys.filter { it.isNotBlank() }
         if (aiTranslationAssist && hasNetwork && keysForOfflineAssist.isNotEmpty()) {
-            val keyIndex = Math.floorMod(offlineAiKeyCursor.getAndIncrement(), keysForOfflineAssist.size)
-            val key = keysForOfflineAssist[keyIndex]
-            try {
-                val aiText = withContext(Dispatchers.IO) {
-                    translateWithGeminiText(key, sourceText, language.title)
+            var cloudFailure: Exception? = null
+            val firstKey = Math.floorMod(offlineAiKeyCursor.getAndIncrement(), keysForOfflineAssist.size)
+            // Retry a small number of saved keys for transient quota/network failures;
+            // never turn a single slow cloud request into a long dubbing backlog.
+            val attempts = minOf(3, keysForOfflineAssist.size)
+            for (attempt in 0 until attempts) {
+                val key = keysForOfflineAssist[(firstKey + attempt) % keysForOfflineAssist.size]
+                try {
+                    val aiText = withContext(Dispatchers.IO) {
+                        translateWithGeminiText(key, sourceText, language.title)
+                    }
+                    if (aiText.isNotBlank()) return polishPersianTranslation(aiText)
+                } catch (_: CancellationException) {
+                    throw CancellationException()
+                } catch (e: Exception) {
+                    cloudFailure = e
+                    val detail = e.localizedMessage.orEmpty()
+                    // Authentication, permission, invalid model and malformed request
+                    // errors are project/configuration failures; another key won't fix them.
+                    if (listOf("HTTP 400", "HTTP 401", "HTTP 403", "HTTP 404").any { detail.contains(it, true) }) break
                 }
-                if (aiText.isNotBlank()) return polishPersianTranslation(aiText)
-            } catch (_: CancellationException) {
-                throw CancellationException()
-            } catch (e: Exception) {
-                // Keep the fully local path available, but expose the reason the
-                // optional cloud assist was skipped instead of hiding a 403/404.
-                status = "ترجمه ابری در دسترس نیست؛ بازگشت به ML Kit محلی: ${e.localizedMessage ?: "خطای نامشخص"}"
             }
+            // Keep the fully local path available, but expose the actual cloud reason.
+            status = "ترجمه ابری در دسترس نیست؛ بازگشت به ML Kit محلی: ${cloudFailure?.localizedMessage ?: "خطای نامشخص"}"
         }
         return translateOffline(sourceText, language)
     }
