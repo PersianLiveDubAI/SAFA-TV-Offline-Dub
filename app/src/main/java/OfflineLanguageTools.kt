@@ -288,6 +288,15 @@ fun OfflineLanguageTools(
 
     LaunchedEffect(Unit) {
         val prefs = context.getSharedPreferences(GEMINI_PREFS, Context.MODE_PRIVATE)
+        // One-time migration: the previous default enabled cloud Gemini for every
+        // offline phrase, which could add long network waits before ML Kit fallback.
+        // Make local translation the default after upgrade; users can still opt in below.
+        if (!prefs.getBoolean("offline_ai_translation_assist_local_default_v2", false)) {
+            prefs.edit()
+                .putBoolean("offline_ai_translation_assist", false)
+                .putBoolean("offline_ai_translation_assist_local_default_v2", true)
+                .apply()
+        }
         aiTranslationAssist = prefs.getBoolean("offline_ai_translation_assist", false)
         aiVoiceAssist = prefs.getBoolean("offline_ai_voice_assist", false)
         speechSpeed = prefs.getFloat("offline_speech_speed", 0.90f).coerceIn(0.80f, 1.15f)
