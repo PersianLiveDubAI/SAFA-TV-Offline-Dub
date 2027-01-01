@@ -73,8 +73,10 @@ jobs:
           test -n "$ANDROID_KEY_ALIAS"
           test -n "$ANDROID_KEY_PASSWORD"
           KEYSTORE="$RUNNER_TEMP/safa-release.jks"
-          CERT_SHA="$(keytool -list -v -keystore "$KEYSTORE" -alias "$ANDROID_KEY_ALIAS" -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" | sed -n 's/.*SHA256: //p' | head -n 1 | tr -d ':')"
+          keytool -list -keystore "$KEYSTORE" -alias "$ANDROID_KEY_ALIAS" -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null
+          CERT_SHA="$(keytool -exportcert -keystore "$KEYSTORE" -alias "$ANDROID_KEY_ALIAS" -storepass "$ANDROID_KEYSTORE_PASSWORD" | sha256sum | awk '{print $1}')"
           [[ "$CERT_SHA" =~ ^[A-Fa-f0-9]{64}$ ]]
+          echo "Persistent signing certificate validated."
 
           args=(
             --no-daemon
