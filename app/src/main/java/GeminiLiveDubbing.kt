@@ -78,8 +78,6 @@ class GeminiLiveDubbing(
         // Current Gemini Developer API Live model for the legacy BidiGenerateContent WebSocket.
         // Keep this aligned with Google's supported Gemini Developer API model list.
         private const val LIVE_MODEL = "models/gemini-4-live-translate"
-        // Compatibility candidate; availability depends on the user's Google project.
-        private const val FALLBACK_LIVE_MODEL = "models/gemini-live-2.5-flash-preview"
         private const val INPUT_RATE = 16_000
         private const val OUTPUT_RATE = 24_000
         private const val INPUT_CHUNK_SAMPLES = INPUT_RATE / 10 // 100 ms
@@ -121,18 +119,7 @@ class GeminiLiveDubbing(
     suspend fun connect() = withContext(Dispatchers.IO) {
         check(apiKey.isNotBlank()) { "کلید Gemini وارد نشده است." }
         check(!closed.get()) { "نشست دوبله بسته شده است." }
-        try {
-            connectWith(LIVE_MODEL)
-        } catch (e: IOException) {
-            val message = e.message.orEmpty()
-            val modelUnavailable = message.contains("Gemini HTTP 404", true) ||
-                message.contains("not found", true) ||
-                message.contains("not supported", true) ||
-                message.contains("model is not", true)
-            if (!modelUnavailable || closed.get()) throw e
-            onStatus("مدل اصلی در دسترس نیست؛ آزمایش مدل جایگزین Gemini…")
-            connectWith(FALLBACK_LIVE_MODEL)
-        }
+        connectWith(LIVE_MODEL)
     }
 
     private suspend fun connectWith(model: String) = withContext(Dispatchers.IO) {
@@ -182,14 +169,17 @@ class GeminiLiveDubbing(
                 val systemInstruction = JSONObject()
                     .put("parts", JSONArray().put(JSONObject().put("text", instructionText)))
                 // Match the documented Live WebSocket setup shape.
+                // Gemini Live Translate expects translationConfig at the setup level,
+                // not nested inside generationConfig. Nesting it caused a shared 400
+                // setup error, so cycling through API keys could never fix the request.
                 val generationConfig = JSONObject()
                     .put("responseModalities", JSONArray().put("AUDIO"))
-                    .put("translationConfig", JSONObject()
-                        .put("targetLanguageCode", "fa")
-                        .put("echoTargetLanguage", false))
                 val setupConfig = JSONObject()
                     .put("model", model)
                     .put("generationConfig", generationConfig)
+                    .put("translationConfig", JSONObject()
+                        .put("targetLanguageCode", "fa")
+                        .put("echoTargetLanguage", false))
                     .put("systemInstruction", systemInstruction)
                     .put("inputAudioTranscription", JSONObject())
                     .put("outputAudioTranscription", JSONObject())
