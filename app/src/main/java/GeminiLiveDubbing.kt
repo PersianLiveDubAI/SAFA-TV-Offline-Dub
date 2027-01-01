@@ -168,18 +168,18 @@ class GeminiLiveDubbing(
                     "Preserve names, numbers, negation, meaning and speaker intent. Do not summarize."
                 val systemInstruction = JSONObject()
                     .put("parts", JSONArray().put(JSONObject().put("text", instructionText)))
-                // Match the documented Live WebSocket setup shape.
-                // Gemini Live Translate expects translationConfig at the setup level,
-                // not nested inside generationConfig. Nesting it caused a shared 400
-                // setup error, so cycling through API keys could never fix the request.
+                // The raw Gemini Live WebSocket setup schema places translationConfig
+                // inside generationConfig (alongside responseModalities).
+                // Keeping this exact shape avoids a shared INVALID_ARGUMENT/400 response
+                // that cannot be fixed by cycling through different API keys.
                 val generationConfig = JSONObject()
                     .put("responseModalities", JSONArray().put("AUDIO"))
-                val setupConfig = JSONObject()
-                    .put("model", model)
-                    .put("generationConfig", generationConfig)
                     .put("translationConfig", JSONObject()
                         .put("targetLanguageCode", "fa")
                         .put("echoTargetLanguage", false))
+                val setupConfig = JSONObject()
+                    .put("model", model)
+                    .put("generationConfig", generationConfig)
                     .put("systemInstruction", systemInstruction)
                     .put("inputAudioTranscription", JSONObject())
                     .put("outputAudioTranscription", JSONObject())
